@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex workgroup",
+    "description": "Open Workgroup from the DSH sidebar to run a two-agent group with local Codex. The DeepSeek lead triages small work and auto-reviews Codex results; Codex handles larger tasks and quota-limited runs resume automatically. Switch the model and reasoning effort for each AI from the sidebar, including GPT-6.3-Astra persistent thinking. Import historical Codex or DeepSeek conversations to export them into the workspace for the other AI to read and prepare a read-only handoff summary. Requires local Codex Desktop; one room, a serial Codex queue, and DSH must stay running for auto-resume."
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex 工作组",
+    "description": "在 DSH 左侧栏打开「工作组」，与 Codex 组成一个工作群：DeepSeek 领队拆解任务、处理小任务并自动审查 Codex 的结果；Codex 执行较复杂的本地任务，额度受限时自动排期并在恢复后继续。右侧可直接切换领队与 Codex 的模型和思考强度，支持 GPT-6.3-Astra 持续思考；也可导入 Codex 或 DeepSeek 原有对话，完整导出到工作区并交给另一位 AI 先阅读、整理下一步建议（只读准备）。需要本机 Codex Desktop；当前为单房间、Codex 任务串行，自动续跑需 DSH 保持运行。"
+  }
+}

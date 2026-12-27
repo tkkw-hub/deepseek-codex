@@ -1,0 +1,24 @@
+# Dependencies and local tooling
+node_modules/
+.pnpm-store/
+.vscode/
+.idea/
+
+# Local workgroup / DSH runtime data
+.workgroup/
+state.json
+logs/
+
+# Logs and environment files
+*.log
+.env
+.env.*
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Locally compiled test fixture
+tests/fixtures/*.exe
+tests/fixtures/*.dll

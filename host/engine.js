@@ -1,0 +1,1835 @@
+/**
+ * Workgroup orchestration: one durable room, one DeepSeek lead agent powered by
+ * the DSH runtime, and one local Codex CLI worker queue that survives quota
+ * windows by scheduling its own retries.
+ */
+
+import fs from 'node:fs'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+
+import { createDispatchTool } from './tools.js'
+import { createDefaultState, loadState, saveState, trimState, resolveStateDir } from './state.js'
+import { runCodex, resolveCodexExecutable } from './codex.js'
+import { detectQuotaLimit, quotaResumeAt, formatQuotaTime } from './quota.js'
+import {
+  exportContextToWorkspace, formatBytes, listCodexContexts, listDeepSeekContexts,
+} from './contexts.js'
+import {
+  effortLabel, handoffSafeCodexEffort, listDshModelOptions, resolveCodexState, validateCodexSelection,
+} from './models.js'
+import {
+  LEAD_ROLE_PROMPT, buildCodexHandoffBody, buildCodexPrompt, buildContextHandoffPrompt,
+  buildReviewPrompt, buildUserWakePrompt,
+  describeCodexAvailability, parseWakeMarker,
+} from './prompts.js'
+
+const LEAD_ALLOWED_TOOLS = [
+  'read', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'pwsh',
+  'read_image', 'web_search', 'web_fetch', 'skill', 'load_workspace_dependencies',
+]
+const ACTIVE_TASK_STATUSES = new Set(['queued', 'running', 'waiting_quota'])
+const RESET_MARGIN_MS = 20_000
+const EXECUTABLE_TTL_MS = 10 * 60_000
+const PERSISTENT_TASK_TIMEOUT_MS = 24 * 60 * 60_000 + 5 * 60_000
+const MAX_RPC_TEXT = 40_000
+const MAX_CHAT_TEXT = 20_000
+const MAX_REVIEW_TEXT = 64_000
+
+export class WorkgroupError extends Error {
+  constructor(code, message) {
+    super(message)
+    this.name = 'WorkgroupError'
+    this.code = code
+  }
+}
+
+function nowMs() { return Date.now() }
+
+function clip(text, max) {
+  const value = String(text ?? '')
+  if (value.length <= max) return value
+  return `${value.slice(0, max)}\n…（内容过长，已截断）`
+}
+
+function contentText(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter(block => block !== null && typeof block === 'object' && block.type === 'text')
+    .map(block => block.text)
+    .join('')
+}
+
+function markerless(text) {
+  return String(text ?? '')
+    .replace(/\[WG_INTERNAL[^\]]*\]/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+function cleanTitle(text) {
+  const line = String(text ?? '').split(/\r?\n/).find(item => item.trim() !== '') ?? ''
+  const title = line.replace(/\s+/g, ' ').trim()
+  return title.length > 64 ? `${title.slice(0, 63)}…` : (title || 'Codex 任务')
+}
+
+function summarizeToolCall(name, rawArguments) {
+  let args = null
+  try { args = JSON.parse(rawArguments) } catch { args = null }
+  const arg = (key) => args !== null && typeof args === 'object' && typeof args[key] === 'string' ? args[key] : ''
+  if (name === 'pwsh' || name === 'bash') return `运行命令：${clip(arg('command') || arg('script') || rawArguments, 180)}`
+  if (name === 'read') return `读取文件：${clip(arg('file_path') || arg('path'), 160)}`
+  if (name === 'write') return `写入文件：${clip(arg('file_path') || arg('path'), 160)}`
+  if (name === 'edit') return `编辑文件：${clip(arg('file_path') || arg('path'), 160)}`
+  if (name === 'apply_patch') return '应用补丁'
+  if (name === 'glob' || name === 'grep') return `搜索文件：${clip(arg('pattern') || rawArguments, 160)}`
+  if (name === 'web_search') return `联网搜索：${clip(arg('query') || rawArguments, 160)}`
+  if (name === 'web_fetch') return `抓取网页：${clip(arg('url') || rawArguments, 160)}`
+  if (name === 'read_image') return `查看图片：${clip(arg('file_path') || arg('path'), 160)}`
+  if (name === 'workgroup_dispatch_codex') return `派单给 Codex：${clip(arg('title') || arg('task'), 160)}`
+  return `${name}`
+}
+
+function describeError(error, depth = 0) {
+  if (error === null || error === undefined || depth > 5) return String(error)
+  if (typeof error !== 'object') return String(error)
+  const parts = []
+  if (error.name) parts.push(`name=${String(error.name)}`)
+  if (error.code) parts.push(`code=${String(error.code)}`)
+  if (error.status) parts.push(`status=${String(error.status)}`)
+  if (error.message) parts.push(`message=${String(error.message).slice(0, 800)}`)
+  if (error.failure !== undefined) {
+    try { parts.push(`failure=${JSON.stringify(error.failure).slice(0, 800)}`) } catch { /* ignore */ }
+  }
+  if (error.cause !== undefined && error.cause !== null) {
+    parts.push(`cause={${describeError(error.cause, depth + 1)}}`)
+  }
+  return parts.join(' ') || Object.prototype.toString.call(error)
+}
+
+export class WorkgroupEngine {
+  constructor(ctx, config = {}) {
+    this.ctx = ctx
+    this.config = config
+    this.disposed = false
+    this.stateDir = resolveStateDir(config.stateDir)
+    this.stateFile = path.join(this.stateDir, 'state.json')
+    this.logDir = path.join(this.stateDir, 'logs')
+    this.diagFile = path.join(this.logDir, 'plugin.log')
+
+    const workspace = this.normalizeConfiguredWorkspace(config.workspace)
+    const defaultState = createDefaultState({
+      workspace,
+      roomName: typeof config.roomName === 'string' && config.roomName.trim() !== '' ? config.roomName.trim() : undefined,
+      workerPreset: typeof config.leadPreset === 'string' && config.leadPreset.trim() !== '' ? config.leadPreset.trim() : 'standard',
+    })
+    const loaded = loadState(this.stateFile, defaultState)
+    this.state = loaded.state
+    this.freshState = loaded.fresh
+    if (this.freshState && typeof config.codexExecutable === 'string') {
+      this.state.settings.codexExecutable = config.codexExecutable.trim()
+    }
+    if (!this.freshState && this.state.room.workspace === '') this.state.room.workspace = workspace
+
+    this.offSessionEvent = null
+    this.offAgentError = null
+    this.timer = null
+    this.saveTimer = null
+    this.workerHandle = null
+    this.workerAgent = null
+    this.workerPromise = null
+    this.workerError = null
+    this.workerRetryTimer = null
+    this.workerRetryCount = 0
+    this.workerToolNames = []
+    this.workerPresetId = null
+    this.workerQueue = Promise.resolve()
+    this.workerTurn = null
+    this.workerTurnContext = null
+    this.pendingTurnContext = null
+    this.running = null
+    this.executableInfo = null
+    this.executableResolvedAt = 0
+    this.executableConfigured = null
+    this.pumpScheduled = false
+    this.contextImportQueue = Promise.resolve()
+    this.codexStateCache = null
+  }
+
+  normalizeConfiguredWorkspace(workspace) {
+    if (typeof workspace === 'string' && workspace.trim() !== '') {
+      return path.isAbsolute(workspace) ? path.normalize(workspace) : path.resolve(workspace)
+    }
+    return process.cwd()
+  }
+
+  diag(message) {
+    try {
+      fs.mkdirSync(this.logDir, { recursive: true })
+      fs.appendFileSync(this.diagFile, `[${new Date().toISOString()}] ${String(message)}\n`, 'utf8')
+    } catch { /* diagnostics are optional */ }
+  }
+
+  bump() {
+    this.state.revision = (Number.isFinite(this.state.revision) ? this.state.revision : 0) + 1
+  }
+
+  persistNow() {
+    try {
+      trimState(this.state)
+      saveState(this.stateFile, this.state)
+    } catch (error) {
+      this.diag(`persist failed: ${String(error)}`)
+    }
+  }
+
+  queueSave() {
+    if (this.saveTimer !== null) return
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null
+      this.persistNow()
+    }, 250)
+  }
+
+  addMessage({ author, kind = 'message', text, meta }) {
+    const message = {
+      id: `m-${randomUUID()}`,
+      seq: this.state.nextSeq++,
+      author,
+      kind,
+      text: String(text ?? ''),
+      time: nowMs(),
+    }
+    if (meta !== undefined) message.meta = meta
+    this.state.messages.push(message)
+    // Some callers add system messages while several mutations are in flight;
+    // keep the sequence contiguous even when states are trimmed.
+    if (this.state.messages.length > 600) {
+      this.state.messages = this.state.messages.slice(-600)
+    }
+    this.bump()
+    return message
+  }
+
+  addSystemStatus(text, taskId) {
+    return this.addMessage({
+      author: 'system', kind: 'status', text,
+      ...(taskId === undefined ? {} : { meta: { taskId } }),
+    })
+  }
+
+  addSystemError(text, taskId) {
+    return this.addMessage({
+      author: 'system', kind: 'error', text,
+      ...(taskId === undefined ? {} : { meta: { taskId } }),
+    })
+  }
+
+  quotaActive(now = nowMs()) {
+    return Number.isFinite(this.state.quota.limitedUntil) && this.state.quota.limitedUntil > now
+  }
+
+  quotaLine(now = nowMs(), autoResume = this.state.settings.autoResume) {
+    return describeCodexAvailability(this.state.quota, now, formatQuotaTime, autoResume)
+  }
+
+  leadExplicitSelection() {
+    const settings = this.state.settings
+    if (settings.leadProvider === '' || settings.leadModel === '') return null
+    return {
+      provider: settings.leadProvider,
+      model: settings.leadModel,
+      ...(settings.leadReasoningEffort === '' ? {} : { reasoningEffort: settings.leadReasoningEffort }),
+    }
+  }
+
+  defaultLeadSelection() {
+    const selection = this.ctx.agentDefaultModel.currentSelection()
+    return {
+      provider: selection.provider,
+      model: selection.model,
+      ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
+    }
+  }
+
+  currentLeadSelection() {
+    try {
+      const current = this.workerAgent?.model?.current?.()
+      if (current !== undefined && current !== null
+        && typeof current.provider === 'string' && current.provider !== ''
+        && typeof current.model === 'string' && current.model !== '') {
+        return {
+          provider: current.provider,
+          model: current.model,
+          ...(typeof current.reasoningEffort === 'string' && current.reasoningEffort !== ''
+            ? { reasoningEffort: current.reasoningEffort }
+            : {}),
+        }
+      }
+    } catch { /* fall through to stored/default selection */ }
+    return this.leadExplicitSelection() ?? this.defaultLeadSelection()
+  }
+
+  clearLeadModelSettings() {
+    const settings = this.state.settings
+    settings.leadProvider = ''
+    settings.leadModel = ''
+    settings.leadReasoningEffort = ''
+    this.bump()
+    this.persistNow()
+  }
+
+  codexState(force = false) {
+    const settings = this.state.settings
+    const key = `${settings.codexModel}\u0000${settings.codexReasoningEffort}`
+    const now = nowMs()
+    if (!force && this.codexStateCache !== null
+      && this.codexStateCache.key === key
+      && now - this.codexStateCache.at < 15_000) {
+      return this.codexStateCache.value
+    }
+    const value = resolveCodexState({
+      codexHome: this.config.codexHome,
+      explicitModel: settings.codexModel,
+      explicitEffort: settings.codexReasoningEffort,
+    })
+    this.codexStateCache = { at: now, key, value }
+    return value
+  }
+
+  taskSummary() {
+    const active = this.state.tasks.filter(task => ACTIVE_TASK_STATUSES.has(task.status)).slice(-4)
+    if (active.length === 0) return ''
+    return active.map(task => {
+      const num = task.id.replace(/^task-/, '')
+      if (task.status === 'running') return `#${num} Codex 正在处理「${task.title}」`
+      if (task.status === 'waiting_quota') return `#${num} 等额度「${task.title}」`
+      return `#${num} 排队「${task.title}」`
+    }).join('；')
+  }
+
+  async ensureExecutableForRun(force = false) {
+    let info = await this.resolveExecutable(force)
+    if (info.path && !fs.existsSync(info.path)) info = await this.resolveExecutable(true)
+    if (!info.path) throw new WorkgroupError('workgroup/codex-missing', info.error || '找不到 Codex 可执行文件')
+    return info.path
+  }
+
+  async resolveExecutable(force = false) {
+    const configured = (this.state.settings.codexExecutable || this.config.codexExecutable || '').trim()
+    const now = nowMs()
+    if (!force && this.executableInfo !== null
+      && this.executableConfigured === configured
+      && now - this.executableResolvedAt < EXECUTABLE_TTL_MS) {
+      return this.executableInfo
+    }
+    let info
+    try {
+      info = await resolveCodexExecutable(configured)
+    } catch (error) {
+      info = { path: null, source: 'error', error: String(error) }
+    }
+    this.executableInfo = info
+    this.executableResolvedAt = now
+    this.executableConfigured = configured
+    this.diag(`codex executable resolved: ${info.path ?? '(missing)'} source=${info.source}${info.error ? ` error=${info.error}` : ''}`)
+    return info
+  }
+
+  start() {
+    if (this.offSessionEvent === null) {
+      this.offSessionEvent = this.ctx.on('session/event', (session, event) => this.onSessionEvent(session, event))
+    }
+    if (this.offAgentError === null) {
+      this.offAgentError = this.ctx.on('agent/error', ({ agent, error }) => {
+        if (this.workerAgent !== null && agent.id === this.workerAgent.id) {
+          this.diag(`worker agent error: ${describeError(error)}`)
+        }
+      })
+    }
+    if (this.timer === null) {
+      this.timer = setInterval(() => {
+        try { this.tick() } catch (error) { this.diag(`tick failed: ${String(error)}`) }
+      }, 10_000)
+    }
+    // A process crash or plugin reload can leave a task marked running even
+    // though no child exists in this process. Requeue it instead of dropping it.
+    let recovered = false
+    for (const task of this.state.tasks) {
+      if (task.status === 'running') {
+        task.status = 'queued'
+        task.progress = ''
+        task.resumeAt = null
+        task.processLog = Array.isArray(task.processLog) ? task.processLog : []
+        task.processLog.push('上次运行被中断，恢复后自动继续。')
+        recovered = true
+      }
+    }
+    if (recovered) this.bump()
+    if (this.freshState) {
+      this.bump()
+      this.persistNow()
+      this.diag(`fresh workgroup state at ${this.stateFile} workspace=${this.state.room.workspace}`)
+    } else if (recovered) {
+      this.persistNow()
+    }
+    void this.resolveExecutable(false).catch(() => {})
+    this.startWorkerWithRetry()
+    this.tick()
+    this.schedulePump()
+  }
+
+  async dispose() {
+    if (this.disposed) return
+    this.disposed = true
+    if (this.offSessionEvent !== null) {
+      try { this.offSessionEvent() } catch { /* already detached */ }
+      this.offSessionEvent = null
+    }
+    if (this.offAgentError !== null) {
+      try { this.offAgentError() } catch { /* already detached */ }
+      this.offAgentError = null
+    }
+    if (this.timer !== null) { clearInterval(this.timer); this.timer = null }
+    if (this.saveTimer !== null) { clearTimeout(this.saveTimer); this.saveTimer = null }
+    if (this.workerRetryTimer !== null) { clearTimeout(this.workerRetryTimer); this.workerRetryTimer = null }
+    const running = this.running
+    if (running !== null) {
+      // A graceful shutdown should not burn a retry attempt or lose the task.
+      const task = this.findTask(running.taskId)
+      if (task !== undefined && task.status === 'running') {
+        task.status = 'queued'
+        task.progress = ''
+        task.resumeAt = null
+        task.processLog.push('应用退出导致运行中断，下次启动自动续跑。')
+      }
+      this.running = null
+      try { running.controller.abort() } catch { /* ignore */ }
+    }
+    this.persistNow()
+    const handle = this.workerHandle
+    this.workerHandle = null
+    this.workerAgent = null
+    if (handle !== null) {
+      try { await handle.dispose() } catch (error) { this.diag(`worker dispose failed: ${String(error)}`) }
+    }
+  }
+
+  errorText(error) {
+    if (error instanceof Error) return error.message || error.name
+    return String(error)
+  }
+
+  findTask(id) {
+    return this.state.tasks.find(task => task.id === id)
+  }
+
+  updateWorkerAgentToolsChecks() {
+    if (this.workerAgent === null) return
+    try {
+      this.workerToolNames = this.ctx.tools.getAll(this.workerAgent).map(tool => tool.name).sort()
+    } catch (error) {
+      this.workerToolNames = []
+      this.diag(`could not read worker tools: ${String(error)}`)
+    }
+  }
+
+  async ensureWorker() {
+    if (this.disposed) throw new WorkgroupError('workgroup/disposed', '工作组已关闭')
+    if (this.workerAgent !== null && this.ctx.agents.get(this.workerAgent.id) === this.workerAgent) {
+      return this.workerAgent
+    }
+    if (this.workerPromise !== null) return this.workerPromise
+    this.workerPromise = this.openWorker()
+      .catch((error) => {
+        this.workerError = this.errorText(error)
+        this.diag(`worker open failed: ${this.workerError}`)
+        throw error
+      })
+      .finally(() => { this.workerPromise = null })
+    return this.workerPromise
+  }
+
+  /**
+   * The Host can activate this plugin before the Agent presets have finished
+   * mounting their tool rows. A worker opened at that instant would inherit no
+   * read/write/pwsh tools, so keep retrying with a short backoff instead of
+   * leaving the room permanently broken after a DSH restart.
+   */
+  startWorkerWithRetry() {
+    if (this.disposed) return
+    this.ensureWorker().then(() => {
+      this.workerRetryCount = 0
+      this.workerError = null
+    }).catch((error) => {
+      this.workerRetryCount += 1
+      const message = this.errorText(error)
+      this.diag(`lead worker start attempt ${this.workerRetryCount} failed: ${message}`)
+      if (this.workerRetryCount >= 3) this.workerError = message
+      this.scheduleWorkerRetry()
+    })
+  }
+
+  scheduleWorkerRetry() {
+    if (this.disposed || this.workerRetryTimer !== null) return
+    const delays = [1500, 3000, 6000, 12000, 30000, 60000]
+    const index = Math.min(Math.max(this.workerRetryCount, 1) - 1, delays.length - 1)
+    this.workerRetryTimer = setTimeout(() => {
+      this.workerRetryTimer = null
+      this.startWorkerWithRetry()
+    }, delays[index])
+  }
+
+  async openWorker() {
+    const presets = this.ctx.get('agentPresets')
+    const wantedPreset = this.state.room.workerPreset
+      || (typeof this.config.leadPreset === 'string' && this.config.leadPreset.trim() !== '' ? this.config.leadPreset.trim() : 'standard')
+    let presetId = null
+    if (presets !== undefined) {
+      const resolved = await presets.resolve(wantedPreset)
+      presetId = resolved.id
+    }
+    this.workerPresetId = presetId
+    if (presetId !== null && this.state.room.workerPreset !== presetId) {
+      this.state.room.workerPreset = presetId
+      this.bump()
+    }
+
+    const setup = async (agentCtx) => {
+      if (presets !== undefined && presetId !== null) await presets.mount(agentCtx, presetId)
+      agentCtx.tools.register(createDispatchTool(this))
+      agentCtx.tools.restrict({ allow: LEAD_ALLOWED_TOOLS })
+      agentCtx.systemPrompt.section({
+        name: 'workgroup:lead-role',
+        order: 9000,
+        interpolate: false,
+        text: LEAD_ROLE_PROMPT,
+      })
+    }
+    let initialLead = this.leadExplicitSelection()
+    if (initialLead !== null) {
+      const llm = this.ctx.get('llm')
+      try {
+        if (llm === undefined) throw new Error('DSH LLM 服务不可用')
+        await llm.resolveCallConfig(initialLead)
+      } catch (error) {
+        this.diag(`stored lead model selection unavailable; using DSH default: ${this.errorText(error)}`)
+        this.clearLeadModelSettings()
+        initialLead = null
+      }
+    }
+    const selection = () => initialLead ?? this.ctx.agentDefaultModel.currentSelection()
+    const agentOptions = {
+      get provider() { return selection().provider },
+      get model() { return selection().model },
+      get reasoningEffort() { return selection().reasoningEffort },
+    }
+
+    let sessionId = this.state.room.workerSessionId
+    const persistence = this.ctx.get('sessionPersistence')
+    let exists = false
+    if (typeof sessionId === 'string' && sessionId !== '' && persistence !== undefined) {
+      try { exists = (await persistence.stat(sessionId)) !== undefined } catch { exists = false }
+    } else if (typeof sessionId === 'string' && sessionId !== '') {
+      exists = true
+    }
+    if (!exists && typeof sessionId === 'string' && sessionId !== '') {
+      this.diag(`stored worker session ${sessionId} no longer exists; creating a new lead session`)
+      sessionId = null
+    }
+    if (sessionId === null || sessionId === undefined || sessionId === '') {
+      sessionId = `session-${randomUUID()}`
+      this.state.room.workerSessionId = sessionId
+      this.bump()
+      this.persistNow()
+    }
+
+    const live = this.ctx.agents.get(sessionId)
+    if (live !== undefined && this.workerAgent !== live) {
+      throw new Error(`工作组领队会话 ${sessionId} 已被占用，无法重复启动`)
+    }
+
+    let handle
+    try {
+      if (exists) {
+        handle = await this.ctx.agents.resume({
+          resumeSessionId: sessionId,
+          agentOptions,
+          setup,
+        })
+      } else {
+        handle = await this.ctx.agents.create({
+          sessionId,
+          meta: {
+            cwd: this.state.room.workspace,
+            ...(presetId === null ? {} : { agentPreset: presetId }),
+          },
+          agentOptions,
+          setup,
+        })
+      }
+    } catch (error) {
+      if (exists && /failed validation|cannot be resumed|unidentified message|lacks an identified message/i.test(this.errorText(error))) {
+        this.diag(`stored worker session ${sessionId} is not resumable; creating a fresh lead session: ${this.errorText(error)}`)
+        this.state.room.workerSessionId = null
+        sessionId = null
+        this.bump()
+        this.persistNow()
+        return await this.openWorker()
+      }
+      if (!exists) {
+        this.state.room.workerSessionId = null
+        this.bump()
+        this.persistNow()
+      }
+      throw error
+    }
+    if (this.disposed) {
+      try { await handle.dispose() } catch { /* ignore */ }
+      throw new WorkgroupError('workgroup/disposed', '工作组已关闭')
+    }
+    this.workerHandle = handle
+    this.workerAgent = handle.agent
+    if (initialLead !== null) {
+      try {
+        this.workerAgent.model.select(initialLead)
+      } catch (error) {
+        this.diag(`lead model selection apply failed: ${String(error)}`)
+      }
+    }
+    this.workerError = null
+    this.workerRetryCount = 0
+    if (this.workerRetryTimer !== null) {
+      clearTimeout(this.workerRetryTimer)
+      this.workerRetryTimer = null
+    }
+    this.workerTurn = null
+    this.workerTurnContext = null
+    this.pendingTurnContext = null
+    // Keep the hidden orchestration conversation clearly named if it appears
+    // in the Session list, and pin it so the title provider stops spending
+    // model calls on it.
+    try {
+      const titles = this.ctx.get('sessionTitle')
+      const current = titles?.get?.(this.workerAgent.session)
+      if (titles !== undefined && current?.source?.kind !== 'user') {
+        titles.rename(this.workerAgent.session, 'Codex 工作组领队')
+      }
+    } catch (error) {
+      this.diag(`worker title pin skipped: ${String(error)}`)
+    }
+    this.updateWorkerAgentToolsChecks()
+    const unexpected = this.workerToolNames.filter(name => name !== 'workgroup_dispatch_codex' && !LEAD_ALLOWED_TOOLS.includes(name))
+    if (unexpected.length > 0) {
+      this.diag(`lead tool restriction did not take effect; unexpected tools: ${unexpected.join(', ')}`)
+      this.workerAgent = null
+      this.workerHandle = null
+      await handle.dispose().catch(() => {})
+      throw new WorkgroupError('workgroup/tool-isolation', `工作组领队的工具隔离未生效，已停止启动（${unexpected.join(', ')}）`)
+    }
+    this.diag(`lead worker ready: ${this.workerAgent.id} tools=${this.workerToolNames.join(',')}`)
+    this.bump()
+    this.persistNow()
+    return this.workerAgent
+  }
+
+  onSessionEvent(session, event) {
+    const worker = this.workerAgent
+    if (worker === null || session === null || session.id !== worker.id) return
+    try {
+      if (event.type === 'turn/start') {
+        this.workerTurn = { number: event.data.turn, text: '', tools: [], startedAt: nowMs() }
+        this.workerTurnContext = null
+        this.workerError = null
+        return
+      }
+      if (event.type === 'user/message') {
+        const text = contentText(event.data?.content)
+        const marker = parseWakeMarker(text)
+        if (marker !== null) this.workerTurnContext = marker
+        return
+      }
+      if (event.type === 'assistant/message') {
+        const text = contentText(event.data?.message?.content)
+        if (text.trim() !== '') {
+          if (this.workerTurn === null) this.workerTurn = { number: event.data?.turn, text: '', tools: [], startedAt: nowMs() }
+          this.workerTurn.text = text
+        }
+        return
+      }
+      if (event.type === 'tool/call') {
+        if (this.workerTurn === null) this.workerTurn = { number: event.data?.turn, text: '', tools: [], startedAt: nowMs() }
+        this.workerTurn.tools.push(summarizeToolCall(String(event.data?.name ?? 'tool'), String(event.data?.arguments ?? '')))
+        if (this.workerTurn.tools.length > 60) this.workerTurn.tools.shift()
+        return
+      }
+      if (event.type === 'turn/end') {
+        const turn = this.workerTurn
+        const context = this.workerTurnContext
+        this.workerTurn = null
+        this.workerTurnContext = null
+        if (this.disposed) return
+        this.completeWorkerTurn(turn, context, event.data?.reason)
+      }
+    } catch (error) {
+      this.diag(`session event handling failed (${event?.type}): ${String(error)}`)
+    }
+  }
+
+  completeWorkerTurn(turn, context, reason) {
+    const raw = turn?.text ?? ''
+    const text = markerless(raw)
+    const tools = Array.isArray(turn?.tools) ? turn.tools : []
+    if (text !== '') {
+      const meta = {}
+      if (tools.length > 0) meta.process = tools.slice(-24)
+      if (context?.kind === 'review' && context.taskId) meta.reviewTaskId = context.taskId
+      this.addMessage({
+        author: 'deepseek',
+        kind: 'message',
+        text: clip(text, MAX_CHAT_TEXT),
+        meta: Object.keys(meta).length > 0 ? meta : undefined,
+      })
+    } else if (reason?.kind === 'error') {
+      const detail = reason?.error?.message ?? '模型请求失败'
+      this.workerError = clip(detail, 300)
+      this.addSystemError(`DeepSeek 领队处理失败：${clip(detail, 1200)}`)
+    } else if (tools.length > 0 && reason?.kind === 'completed') {
+      this.addSystemStatus('DeepSeek 领队完成了操作，但没有生成文字汇报。')
+    } else if (reason?.kind === 'aborted' && !this.disposed) {
+      this.addSystemStatus('DeepSeek 领队本轮任务被中止。')
+    }
+    this.persistNow()
+  }
+
+  enqueueWorkerWake(prompt) {
+    if (this.disposed) return
+    const task = async () => {
+      const agent = await this.ensureWorker()
+      if (this.disposed) return
+      await agent.followup({
+        id: randomUUID(),
+        role: 'user',
+        content: [{ type: 'text', text: prompt }],
+        source: { kind: 'user' },
+      })
+    }
+    this.workerQueue = this.workerQueue
+      .then(task, task)
+      .catch((error) => {
+        if (this.disposed) return
+        const message = this.errorText(error)
+        this.workerError = message
+        this.diag(`worker wake failed: ${message}`)
+        this.workerRetryCount += 1
+        this.scheduleWorkerRetry()
+        const text = `DeepSeek 领队启动或唤醒失败：${clip(message, 1200)}`
+        const last = this.state.messages[this.state.messages.length - 1]
+        if (last === undefined || last.text !== text) {
+          this.addSystemError(text)
+          this.persistNow()
+        }
+      })
+  }
+
+  async sendUserMessage(text, via = 'window') {
+    const raw = typeof text === 'string' ? text.trim() : ''
+    if (raw === '') throw new WorkgroupError('workgroup/empty', '消息不能为空')
+    if (raw.length > MAX_RPC_TEXT) throw new WorkgroupError('workgroup/too-long', `消息过长（上限 ${MAX_RPC_TEXT} 字符）`)
+    const userMessage = this.addMessage({ author: 'user', kind: 'message', text: raw, meta: { via } })
+    const codexMentioned = /@codex\b/i.test(raw)
+    const leadMentioned = /@(deepseek|lead)\b/i.test(raw)
+
+    if (codexMentioned && !leadMentioned) {
+      const body = raw.replace(/@codex\b/gi, ' ').replace(/^[\s，。,.!?！？:：;；]+/, '').trim()
+      if (body === '') {
+        this.addSystemStatus('请在 @codex 后面写上要交给它的任务内容。')
+        this.persistNow()
+        return this.publicState()
+      }
+      const task = this.createCodexTask({
+        body,
+        title: cleanTitle(body),
+        source: 'user',
+        round: 0,
+        rootTaskId: null,
+      })
+      this.addSystemStatus(`已直接交给 Codex：任务 #${task.id.replace(/^task-/, '')}「${task.title}」`, task.id)
+      this.persistNow()
+      this.schedulePump()
+      return this.publicState()
+    }
+
+    const prompt = buildUserWakePrompt({
+      text: raw,
+      workspace: this.state.room.workspace,
+      quotaLine: this.quotaLine(),
+      taskSummary: this.taskSummary(),
+      bothMentioned: codexMentioned && leadMentioned,
+      contexts: this.state.contexts,
+    })
+    this.enqueueWorkerWake(prompt)
+    this.diag(`user message received (${userMessage.id})${codexMentioned && leadMentioned ? ' both-mentions' : ''}`)
+    this.persistNow()
+    return this.publicState()
+  }
+
+  forceReviewText(task, result, round, maxRounds) {
+    const prompt = buildReviewPrompt({
+      task, result: result.finalText ?? '', workspace: this.state.room.workspace, quotaLine: this.quotaLine(),
+      round, maxRounds, durationMs: result.durationMs ?? (Date.now() - (task.startedAt ?? Date.now())),
+      contexts: this.state.contexts,
+    })
+    this.enqueueWorkerWake(prompt)
+  }
+
+  createCodexTask({ body, title, source, round, rootTaskId, parentTaskId, originalRequest, roundNote, contextId, kind, sandboxMode }) {
+    const taskId = `task-${this.state.nextTaskNumber++}`
+    const now = nowMs()
+    const limited = this.quotaActive(now)
+    const task = {
+      id: taskId,
+      title: cleanTitle(title || body),
+      body: String(body),
+      source,
+      parentTaskId: parentTaskId ?? null,
+      rootTaskId: rootTaskId ?? taskId,
+      round: Number.isFinite(round) ? round : 0,
+      status: limited ? 'waiting_quota' : 'queued',
+      createdAt: now,
+      startedAt: null,
+      finishedAt: null,
+      durationMs: null,
+      attempts: 0,
+      resumeAt: limited ? this.state.quota.limitedUntil : null,
+      error: null,
+      progress: '',
+      processLog: [],
+      logPath: null,
+      result: null,
+      threadId: null,
+      originalRequest: originalRequest ?? null,
+      roundNote: roundNote ?? null,
+      contextId: contextId ?? null,
+      kind: kind === 'handoff' ? 'handoff' : 'task',
+      sandboxMode: typeof sandboxMode === 'string' && sandboxMode !== '' ? sandboxMode : null,
+      autoReviewRequestedAt: null,
+    }
+    this.state.tasks.push(task)
+    this.bump()
+    return task
+  }
+
+  dispatchFromLead({ task, title }) {
+    const body = typeof task === 'string' ? task.trim() : ''
+    if (body === '') throw new WorkgroupError('workgroup/empty-task', '派给 Codex 的任务不能为空')
+    if (body.length > MAX_RPC_TEXT) throw new WorkgroupError('workgroup/too-long', '派给 Codex 的任务过长')
+    const maxRounds = this.state.settings.maxAutoReviewRounds
+    const context = this.workerTurnContext
+    let round = 0
+    let rootTaskId = null
+    let parentTaskId = null
+    let roundNote = ''
+    if (context?.kind === 'review' && context.taskId) {
+      if (context.round >= maxRounds) {
+        throw new WorkgroupError(
+          'workgroup/review-limit',
+          `自动复查已到达上限（${maxRounds} 轮），不要再派新的修复任务；请直接给出最终审查结论和用户下一步。`,
+        )
+      }
+      const parent = this.findTask(context.taskId)
+      round = context.round + 1
+      parentTaskId = context.taskId
+      rootTaskId = parent?.rootTaskId ?? context.taskId
+      roundNote = `这是领队在自动审查后安排的修复/跟进任务（第 ${round} 轮），请针对审查发现继续处理。`
+    } else if (context?.kind === 'review' && !context.taskId) {
+      rootTaskId = null
+    }
+    const created = this.createCodexTask({
+      body,
+      title: typeof title === 'string' && title.trim() !== '' ? title.trim() : cleanTitle(body),
+      source: 'lead',
+      round,
+      rootTaskId,
+      parentTaskId,
+      roundNote,
+    })
+    this.addSystemStatus(`已交给 Codex：任务 #${created.id.replace(/^task-/, '')}「${created.title}」`, created.id)
+    this.persistNow()
+    this.schedulePump()
+    const auto = this.state.settings.autoResume
+    if (created.status === 'waiting_quota') {
+      const until = formatQuotaTime(created.resumeAt ?? this.state.quota.limitedUntil, nowMs())
+      return `已把任务 #${created.id.replace(/^task-/, '')} 排入 Codex 队列。Codex 当前额度受限，预计 ${until} 恢复${auto ? '后自动继续' : ''}；完成后系统会自动唤醒你审查，你无需等待。`
+    }
+    return `已交给 Codex（任务 #${created.id.replace(/^task-/, '')}）。完成后系统会自动唤醒你审查，你不需要等待。`
+  }
+
+  async setWorkspace(workspace) {
+    if (typeof workspace !== 'string' || workspace.trim() === '') {
+      throw new WorkgroupError('workgroup/invalid-workspace', '工作目录不能为空')
+    }
+    const target = path.isAbsolute(workspace.trim()) ? path.normalize(workspace.trim()) : path.resolve(workspace.trim())
+    let stat
+    try { stat = fs.statSync(target) } catch { stat = null }
+    if (stat === null || !stat.isDirectory()) {
+      throw new WorkgroupError('workgroup/invalid-workspace', `工作目录不存在或不是文件夹：${target}`)
+    }
+    if (this.running !== null || this.workerAgent?.status === 'running') {
+      throw new WorkgroupError('workgroup/busy', '工作组正在处理任务，请等待当前任务结束后再更换目录')
+    }
+    const active = this.state.tasks.filter(task => ACTIVE_TASK_STATUSES.has(task.status))
+    if (active.length > 0) {
+      throw new WorkgroupError('workgroup/busy', '还有排队或等待中的 Codex 任务，请先取消它们再更换目录')
+    }
+    const previous = this.state.room.workspace
+    if (target === previous) return this.publicState()
+    this.state.room.workspace = target
+    if (this.workerAgent !== null) {
+      try {
+        const controller = new AbortController()
+        await this.ctx.workingDirectory.set(this.workerAgent, target, controller.signal)
+      } catch (error) {
+        this.state.room.workspace = previous
+        throw new WorkgroupError('workgroup/workspace-failed', `无法切换 DeepSeek 领队的工作目录：${this.errorText(error)}`)
+      }
+    }
+    this.addSystemStatus(`工作目录已切换为：${target}`)
+    this.bump()
+    this.persistNow()
+    return this.publicState()
+  }
+
+  updateSettings(patch) {
+    // Validate the complete patch first so one rejected field cannot leave an
+    // earlier field half-applied.
+    const next = {}
+    const changed = []
+    if (typeof patch.autoReview === 'boolean' && patch.autoReview !== this.state.settings.autoReview) {
+      next.autoReview = patch.autoReview
+      changed.push(`自动审查${patch.autoReview ? '开启' : '关闭'}`)
+    }
+    if (typeof patch.autoResume === 'boolean' && patch.autoResume !== this.state.settings.autoResume) {
+      next.autoResume = patch.autoResume
+      changed.push(`额度恢复自动续跑${patch.autoResume ? '开启' : '关闭'}`)
+    }
+    if (typeof patch.codexSandbox === 'string' && patch.codexSandbox !== this.state.settings.codexSandbox) {
+      if (!['read-only', 'workspace-write', 'danger-full-access'].includes(patch.codexSandbox)) {
+        throw new WorkgroupError('workgroup/invalid-setting', '不支持的 Codex 沙箱模式')
+      }
+      if (this.running !== null) throw new WorkgroupError('workgroup/busy', 'Codex 正在运行，暂时不能修改沙箱设置')
+      next.codexSandbox = patch.codexSandbox
+      changed.push(`Codex 沙箱改为 ${patch.codexSandbox}`)
+    }
+    if (typeof patch.codexExecutable === 'string') {
+      const value = patch.codexExecutable.trim().replace(/^"|"$/g, '')
+      if (value !== '') {
+        let stat = null
+        try { stat = fs.statSync(value) } catch { stat = null }
+        if (stat === null || !stat.isFile()) {
+          throw new WorkgroupError('workgroup/invalid-setting', `Codex 程序路径不存在或不是文件：${value}`)
+        }
+      }
+      if (value !== this.state.settings.codexExecutable) {
+        next.codexExecutable = value
+        changed.push(value === '' ? 'Codex 程序恢复自动发现' : `Codex 程序改为 ${value}`)
+      }
+    }
+    if (changed.length > 0) {
+      Object.assign(this.state.settings, next)
+      if (next.codexExecutable !== undefined) {
+        this.executableInfo = null
+        this.executableResolvedAt = 0
+      }
+      this.addSystemStatus(`工作组设置已更新：${changed.join('；')}`)
+      this.bump()
+      this.persistNow()
+      if (next.codexExecutable !== undefined && !this.disposed) {
+        void this.resolveExecutable(true).catch(() => {})
+      }
+    }
+    return this.publicState()
+  }
+
+  /**
+   * List the source conversations available for import.
+   * @param {{source?: string}} args
+   */
+  async contextSources(args = {}) {
+    const source = args.source
+    if (source === 'codex') return listCodexContexts()
+    if (source === 'deepseek') {
+      return listDeepSeekContexts({
+        ctx: this.ctx,
+        workerSessionId: this.state.room.workerSessionId ?? undefined,
+        log: (message) => this.diag(message),
+      })
+    }
+    throw new WorkgroupError('workgroup/bad-source', '未知的历史对话来源')
+  }
+
+  /** Overridable seam used by tests; production exports the real transcript. */
+  async exportContextForImport(options) {
+    return exportContextToWorkspace(options)
+  }
+
+  /**
+   * Import one conversation and optionally hand it to the other AI. Imports are
+   * serialized so their files and room messages cannot interleave.
+   * @param {{source?: string, id?: string, handoff?: boolean}} args
+   */
+  importContext(args = {}) {
+    const job = () => this.importContextInternal(args)
+    const result = this.contextImportQueue.then(job, job)
+    this.contextImportQueue = result.catch(() => {})
+    return result
+  }
+
+  contextImportMessage(entry, { handoff, task }) {
+    const sourceLabel = entry.source === 'codex' ? 'Codex' : 'DeepSeek'
+    const targetLabel = entry.target === 'codex' ? 'Codex' : 'DeepSeek 领队'
+    const lines = []
+    lines.push(`已导入 ${sourceLabel} 历史对话「${entry.title}」到工作区：`)
+    lines.push(`- 阅读版：${entry.transcriptRel}（${entry.userMessages} 条用户消息，${entry.assistantMessages} 条助手正文，${entry.toolCalls} 次工具调用）`)
+    lines.push(`- 完整原始记录：${entry.rawRel}（${formatBytes(entry.rawBytes)}）`)
+    if (entry.assetCount > 0) lines.push(`- 图片附件：${entry.assetCount} 个，已复制到同目录的 .assets 文件夹；具体路径见阅读版`)
+    lines.push(`- 接手方：${targetLabel}`)
+    if (handoff && entry.target === 'deepseek') {
+      lines.push('已通知 DeepSeek 领队先阅读并整理下一步建议（只读准备，不会改动文件；等你的下一步指令再执行）。')
+    } else if (handoff && task !== null && task !== undefined) {
+      const waiting = task.status === 'waiting_quota' ? '（Codex 当前额度受限，已排队等待续跑）' : ''
+      lines.push(`已交给 Codex 阅读并整理：任务 #${task.id.replace(/^task-/, '')}「${task.title}」（只读准备，不会改动文件；看完摘要再决定下一步）${waiting}`)
+    } else {
+      lines.push('未自动唤醒；下一次任务时 AI 会看到这份上下文。')
+    }
+    return lines.join('\n')
+  }
+
+  async importContextInternal(args = {}) {
+    if (this.disposed) throw new WorkgroupError('workgroup/disposed', '工作组已关闭')
+    const source = args.source
+    if (source !== 'codex' && source !== 'deepseek') {
+      throw new WorkgroupError('workgroup/bad-source', '未知的历史对话来源')
+    }
+    const id = typeof args.id === 'string' ? args.id.trim() : ''
+    if (id === '') throw new WorkgroupError('workgroup/context-invalid', '缺少要导入的历史对话编号')
+    const handoff = args.handoff !== false
+    const workspace = this.state.room.workspace
+    const exported = await this.exportContextForImport({
+      ctx: this.ctx,
+      workspace,
+      source,
+      id,
+      workerSessionId: this.state.room.workerSessionId ?? undefined,
+    })
+    const target = source === 'codex' ? 'deepseek' : 'codex'
+    const entry = {
+      id: `ctx-${randomUUID()}`,
+      source,
+      sourceId: id,
+      title: exported.title,
+      cwd: exported.cwd ?? '',
+      target,
+      workspace,
+      importedAt: exported.importedAt ?? nowMs(),
+      transcriptPath: exported.transcriptPath,
+      rawPath: exported.rawPath,
+      transcriptRel: exported.transcriptRel,
+      rawRel: exported.rawRel,
+      userMessages: exported.userMessages ?? 0,
+      assistantMessages: exported.assistantMessages ?? 0,
+      toolCalls: exported.toolCalls ?? 0,
+      toolOutputs: exported.toolOutputs ?? 0,
+      transcriptBytes: exported.transcriptBytes ?? 0,
+      rawBytes: exported.rawBytes ?? 0,
+      assetCount: exported.assetCount ?? 0,
+      handoff: false,
+      handoffTaskId: null,
+    }
+    this.state.contexts.push(entry)
+
+    let task = null
+    let prompt = null
+    if (handoff) {
+      entry.handoff = true
+      if (target === 'deepseek') {
+        prompt = buildContextHandoffPrompt({
+          context: entry,
+          contexts: this.state.contexts.filter(item => item.id !== entry.id),
+          workspace,
+        })
+      } else {
+        task = this.createCodexTask({
+          body: buildCodexHandoffBody({ context: entry, workspace }),
+          title: `阅读交接上下文：DeepSeek 对话「${entry.title}」`,
+          source: 'handoff',
+          round: 0,
+          rootTaskId: null,
+          contextId: entry.id,
+          kind: 'handoff',
+          sandboxMode: 'read-only',
+        })
+        entry.handoffTaskId = task.id
+      }
+    }
+
+    this.addMessage({
+      author: 'system',
+      kind: 'status',
+      text: this.contextImportMessage(entry, { handoff, task }),
+      meta: { contextId: entry.id, source, target },
+    })
+    this.bump()
+    this.persistNow()
+
+    if (handoff && target === 'deepseek' && prompt !== null) {
+      this.enqueueWorkerWake(prompt)
+    }
+    if (task !== null) this.schedulePump()
+    this.diag(`imported ${source} context ${entry.sourceId}: ${exported.title} (${entry.rawBytes} raw bytes) handoff=${String(handoff)}`)
+    return this.publicState()
+  }
+
+  /**
+   * List the selectable models/reasoning levels for both workgroup AIs.
+   * Model catalogs are read on demand, not on every room poll.
+   */
+  async modelOptions() {
+    const llm = this.ctx.get('llm')
+    let lead = { models: [], providers: [], warnings: [] }
+    if (llm === undefined) {
+      lead.warnings.push('DSH 模型服务不可用')
+    } else {
+      try {
+        lead = await listDshModelOptions({ llm })
+      } catch (error) {
+        lead.warnings.push(`读取 DSH 模型目录失败：${this.errorText(error)}`)
+      }
+    }
+    const leadCurrent = this.currentLeadSelection()
+    const leadModels = [...lead.models]
+    if (!leadModels.some(item => item.provider === leadCurrent.provider && item.id === leadCurrent.model)) {
+      let efforts = []
+      if (llm !== undefined) {
+        try {
+          const info = await llm.resolveModelInfo(leadCurrent.provider, leadCurrent.model)
+          efforts = (Array.isArray(info?.reasoning?.efforts) ? info.reasoning.efforts : [])
+            .filter(effort => effort !== null && typeof effort === 'object' && typeof effort.id === 'string')
+            .map(effort => ({
+              id: effort.id,
+              name: typeof effort.name === 'string' && effort.name !== '' ? effort.name : effortLabel(effort.id),
+              description: typeof effort.description === 'string' ? effort.description : '',
+            }))
+        } catch { /* use the single current effort below */ }
+      }
+      if (efforts.length === 0 && typeof leadCurrent.reasoningEffort === 'string' && leadCurrent.reasoningEffort !== '') {
+        efforts = [{ id: leadCurrent.reasoningEffort, name: effortLabel(leadCurrent.reasoningEffort), description: '' }]
+      }
+      leadModels.unshift({
+        key: `${leadCurrent.provider}::${leadCurrent.model}`,
+        provider: leadCurrent.provider,
+        providerName: leadCurrent.provider,
+        id: leadCurrent.model,
+        name: leadCurrent.model,
+        description: '',
+        efforts,
+        defaultEffort: leadCurrent.reasoningEffort ?? (efforts[0]?.id ?? ''),
+        contextWindow: null,
+        synthetic: true,
+      })
+    }
+    const codex = this.codexState(true)
+    return {
+      generatedAt: nowMs(),
+      lead: {
+        current: leadCurrent,
+        default: this.defaultLeadSelection(),
+        explicit: this.leadExplicitSelection() !== null,
+        models: leadModels,
+        providers: lead.providers,
+        warnings: lead.warnings,
+      },
+      codex: {
+        current: codex.current,
+        explicit: codex.explicit,
+        config: codex.config,
+        models: codex.models,
+        warnings: codex.warnings,
+      },
+    }
+  }
+
+  async validateLeadModelSelection({ provider, model, reasoningEffort }) {
+    const llm = this.ctx.get('llm')
+    if (llm === undefined) throw new Error('DSH LLM 服务不可用')
+    const providers = await llm.listProviders()
+    if (!Array.isArray(providers) || !providers.some(entry => entry.id === provider)) {
+      throw new Error(`未找到模型提供方：${provider}`)
+    }
+    const providerInfo = providers.find(entry => entry.id === provider)
+    const models = await llm.listModels(provider)
+    if (!Array.isArray(models) || !models.some(entry => entry.id === model)) {
+      throw new Error(`模型 ${model} 不在 ${provider} 的可用目录中`)
+    }
+    const info = await llm.resolveModelInfo(provider, model)
+    const efforts = Array.isArray(info?.reasoning?.efforts) ? info.reasoning.efforts : []
+    let effort = typeof reasoningEffort === 'string' ? reasoningEffort.trim() : ''
+    if (effort === '' && efforts.length > 0) {
+      effort = typeof info?.reasoning?.defaultEffort === 'string' && info.reasoning.defaultEffort !== ''
+        ? info.reasoning.defaultEffort
+        : efforts[0].id
+    }
+    if (effort !== '' && !efforts.some(entry => entry.id === effort)) {
+      throw new Error(`模型 ${model} 不支持思考强度：${effort}`)
+    }
+    const selection = { provider, model, ...(effort === '' ? {} : { reasoningEffort: effort }) }
+    await llm.resolveCallConfig(selection)
+    return {
+      selection,
+      providerName: typeof providerInfo?.name === 'string' && providerInfo.name !== '' ? providerInfo.name : provider,
+      modelName: typeof info?.name === 'string' && info.name !== '' ? info.name : model,
+      effort,
+    }
+  }
+
+  async setLeadModel(args = {}) {
+    if (this.workerAgent !== null && this.workerAgent.status === 'running') {
+      throw new WorkgroupError('workgroup/busy', 'DeepSeek 领队正在处理消息，请稍后再切换模型')
+    }
+    const provider = typeof args.provider === 'string' ? args.provider.trim() : ''
+    const model = typeof args.model === 'string' ? args.model.trim() : ''
+    if (provider === '' || model === '') throw new WorkgroupError('workgroup/model-invalid', '缺少模型提供方或模型 ID')
+    let validated
+    try {
+      validated = await this.validateLeadModelSelection({
+        provider, model,
+        reasoningEffort: typeof args.reasoningEffort === 'string' ? args.reasoningEffort.trim() : '',
+      })
+    } catch (error) {
+      throw new WorkgroupError('workgroup/model-unavailable', `无法切换 DeepSeek 领队模型：${this.errorText(error)}`)
+    }
+    let agent = this.workerAgent
+    if (agent === null) {
+      try {
+        agent = await this.ensureWorker()
+      } catch (error) {
+        throw new WorkgroupError('workgroup/model-failed', `无法启动 DeepSeek 领队：${this.errorText(error)}`)
+      }
+    }
+    if (agent.status === 'running') {
+      throw new WorkgroupError('workgroup/busy', 'DeepSeek 领队正在处理消息，请稍后再切换模型')
+    }
+    try {
+      agent.model.select(validated.selection)
+    } catch (error) {
+      throw new WorkgroupError('workgroup/model-failed', `写入模型选择失败：${this.errorText(error)}`)
+    }
+    this.state.settings.leadProvider = provider
+    this.state.settings.leadModel = model
+    this.state.settings.leadReasoningEffort = validated.effort
+    this.addSystemStatus(`DeepSeek 领队模型已切换：${validated.modelName}（${provider}/${model}${validated.effort === '' ? '' : ` · 思考强度 ${effortLabel(validated.effort)}`}）`)
+    this.bump()
+    this.persistNow()
+    this.diag(`lead model selected: ${provider}/${model} effort=${validated.effort || '(adapter default)'}`)
+    return this.publicState()
+  }
+
+  setCodexModel(args = {}) {
+    if (this.running !== null) {
+      throw new WorkgroupError('workgroup/busy', 'Codex 正在运行任务，请等任务结束后再切换模型')
+    }
+    const model = typeof args.model === 'string' ? args.model.trim() : ''
+    if (model === '') throw new WorkgroupError('workgroup/model-invalid', '缺少 Codex 模型 ID')
+    let validated
+    try {
+      validated = validateCodexSelection({
+        codexHome: this.config.codexHome,
+        model,
+        reasoningEffort: typeof args.reasoningEffort === 'string' ? args.reasoningEffort.trim() : '',
+      })
+    } catch (error) {
+      throw new WorkgroupError('workgroup/model-unavailable', `无法切换 Codex 模型：${this.errorText(error)}`)
+    }
+    this.state.settings.codexModel = validated.model
+    this.state.settings.codexReasoningEffort = validated.reasoningEffort
+    this.codexStateCache = null
+    this.addSystemStatus(`Codex 模型已切换（之后的 Codex 任务生效）：${validated.modelName}（${validated.model}${validated.reasoningEffort === '' ? '' : ` · 思考强度 ${validated.effortName}`}）`)
+    this.bump()
+    this.persistNow()
+    this.diag(`codex model selected: ${validated.model} effort=${validated.reasoningEffort || '(adapter default)'}`)
+    return this.publicState()
+  }
+
+  async setModel(args = {}) {
+    const target = args.target
+    if (target === 'lead' || target === 'deepseek') return this.setLeadModel(args)
+    if (target === 'codex') return this.setCodexModel(args)
+    throw new WorkgroupError('workgroup/model-target', '未知的模型切换目标')
+  }
+
+  cancelTask(taskId) {
+    const task = this.findTask(taskId)
+    if (task === undefined) throw new WorkgroupError('workgroup/not-found', '找不到这个任务')
+    if (task.status === 'running' && this.running?.taskId === task.id) {
+      task.cancelRequested = true
+      this.running.cancelRequested = true
+      try { this.running.controller.abort() } catch { /* ignore */ }
+      this.addSystemStatus(`已请求取消 Codex 任务 #${task.id.replace(/^task-/, '')}…`, task.id)
+      this.bump()
+      this.queueSave()
+      return this.publicState()
+    }
+    if (['queued', 'waiting_quota'].includes(task.status)) {
+      task.status = 'cancelled'
+      task.resumeAt = null
+      task.error = '已取消'
+      task.finishedAt = nowMs()
+      this.addSystemStatus(`已取消任务 #${task.id.replace(/^task-/, '')}「${task.title}」`, task.id)
+      this.bump()
+      this.persistNow()
+      this.schedulePump()
+      return this.publicState()
+    }
+    throw new WorkgroupError('workgroup/not-cancellable', '当前任务状态无法取消')
+  }
+
+  retryTask(taskId) {
+    const task = this.findTask(taskId)
+    if (task === undefined) throw new WorkgroupError('workgroup/not-found', '找不到这个任务')
+    if (!['failed', 'cancelled', 'waiting_quota'].includes(task.status)) {
+      throw new WorkgroupError('workgroup/not-retryable', '当前任务状态无法重试')
+    }
+    task.status = 'queued'
+    task.error = null
+    task.resumeAt = null
+    task.progress = ''
+    task.cancelRequested = false
+    task.processLog.push('用户要求重新排队。')
+    this.addSystemStatus(`任务 #${task.id.replace(/^task-/, '')} 已重新排队。`, task.id)
+    this.bump()
+    this.persistNow()
+    this.schedulePump()
+    return this.publicState()
+  }
+
+  schedulePump() {
+    if (this.pumpScheduled || this.disposed) return
+    this.pumpScheduled = true
+    queueMicrotask(() => {
+      this.pumpScheduled = false
+      if (this.disposed) return
+      try { this.pumpCodex() } catch (error) { this.diag(`pump failed: ${String(error)}`) }
+    })
+  }
+
+  pumpCodex() {
+    if (this.disposed || this.running !== null) return
+    const current = nowMs()
+    if (this.quotaActive(current)) {
+      let changed = false
+      for (const task of this.state.tasks) {
+        if (task.status === 'queued') {
+          task.status = 'waiting_quota'
+          task.resumeAt = this.state.quota.limitedUntil
+          changed = true
+        }
+      }
+      if (changed) { this.bump(); this.persistNow() }
+      return
+    }
+    const next = this.state.tasks
+      .filter(task => task.status === 'queued'
+        && !task.cancelRequested)
+      .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))[0]
+    if (next === undefined) return
+    void this.startTask(next).catch((error) => {
+      if (this.running !== null && this.running.taskId === next.id) this.running = null
+      this.diag(`startTask failed: ${String(error)}`)
+      if (!this.disposed && next.status === 'running') {
+        this.finishTaskFailure(next, this.errorText(error), 'Codex 任务异常', 0)
+      }
+    })
+  }
+
+  async startTask(task) {
+    if (this.running !== null || this.disposed) return
+    const controller = new AbortController()
+    const record = { taskId: task.id, controller, child: null, cancelRequested: false, startedAt: nowMs() }
+    this.running = record
+    task.status = 'running'
+    task.startedAt = nowMs()
+    task.finishedAt = null
+    task.attempts += 1
+    task.resumeAt = null
+    task.error = null
+    task.progress = '准备开始'
+    task.processLog = Array.isArray(task.processLog) ? task.processLog : []
+    this.bump()
+    this.persistNow()
+
+    let executable
+    try {
+      executable = await this.ensureExecutableForRun()
+    } catch (error) {
+      if (this.disposed || this.running !== record) return
+      this.running = null
+      this.finishTaskFailure(task, this.errorText(error), 'Codex 无法启动', 0)
+      return
+    }
+    if (this.disposed || this.running !== record) return
+    if (task.cancelRequested === true) {
+      this.running = null
+      this.finishTaskCancelled(task)
+      return
+    }
+    const codexSelection = this.codexState()
+    const selectedModel = codexSelection.current.model || ''
+    const modelInfo = codexSelection.models.find(item => item.id === selectedModel)
+    const selectedEffort = codexSelection.current.reasoningEffort || ''
+    const effectiveEffort = task.kind === 'handoff'
+      ? handoffSafeCodexEffort(modelInfo, selectedEffort)
+      : selectedEffort
+    const timeoutMs = task.kind !== 'handoff' && selectedEffort === 'persistent'
+      ? Math.max(this.state.settings.codexTimeoutMs, PERSISTENT_TASK_TIMEOUT_MS)
+      : this.state.settings.codexTimeoutMs
+    const modelTag = selectedModel === ''
+      ? ''
+      : `（${modelInfo?.name ?? selectedModel}${effectiveEffort === '' ? '' : ` · ${effortLabel(effectiveEffort)}`}）`
+    this.addMessage({
+      author: 'codex',
+      kind: 'status',
+      text: `开始处理任务 #${task.id.replace(/^task-/, '')}「${task.title}」…${modelTag}`,
+      meta: { taskId: task.id },
+    })
+    task.progress = '启动 Codex'
+    this.bump()
+    this.persistNow()
+
+    const logPath = path.join(this.logDir, `codex-${task.id}-attempt-${task.attempts}.jsonl`)
+    task.logPath = logPath
+    let result
+    try {
+      result = await runCodex({
+        executable,
+        cwd: this.state.room.workspace,
+        prompt: buildCodexPrompt({
+          task,
+          workspace: this.state.room.workspace,
+          roundNote: task.roundNote ?? undefined,
+          contexts: task.contextId !== null && task.contextId !== undefined
+            ? this.state.contexts.filter(item => item.id !== task.contextId)
+            : this.state.contexts,
+        }),
+        sandboxMode: task.sandboxMode ?? this.state.settings.codexSandbox,
+        model: selectedModel || undefined,
+        reasoningEffort: effectiveEffort || undefined,
+        signal: controller.signal,
+        timeoutMs,
+        logPath,
+        onSpawn: (child) => { record.child = child },
+        onUpdate: (update) => this.onCodexUpdate(record, update),
+      })
+    } catch (error) {
+      if (this.disposed || this.running !== record) return
+      this.running = null
+      this.finishTaskFailure(task, this.errorText(error), 'Codex 运行失败', 0)
+      return
+    }
+    if (this.disposed || this.running !== record) return
+    this.running = null
+    this.completeCodexRun(task, result)
+  }
+
+  onCodexUpdate(record, update) {
+    if (this.running !== record || this.disposed) return
+    const task = this.findTask(record.taskId)
+    if (task === undefined) return
+    if (update.kind === 'progress' && typeof update.text === 'string') {
+      task.progress = update.text
+      this.queueSave()
+    } else if (update.kind === 'process' && typeof update.text === 'string') {
+      if (!Array.isArray(task.processLog)) task.processLog = []
+      if (task.processLog.length < 80) task.processLog.push(update.text)
+      this.queueSave()
+    }
+  }
+
+  completeCodexRun(task, result) {
+    const doneAt = nowMs()
+    task.progress = ''
+    task.logPath = result.logPath ?? task.logPath
+    task.threadId = result.threadId ?? null
+    task.durationMs = result.durationMs
+    task.finishedAt = doneAt
+    task.processLog = Array.isArray(result.processLog) ? result.processLog.slice(-80) : task.processLog
+    if (task.cancelRequested === true || (result.aborted && task.cancelRequested === true)) {
+      this.finishTaskCancelled(task)
+      return
+    }
+    if (result.quota !== null && result.quota !== undefined) {
+      this.handleQuotaFailure(task, result, doneAt)
+      return
+    }
+    if (!result.ok) {
+      this.finishTaskFailure(task, result.errorText || 'Codex 未能完成任务', 'Codex 执行失败', result.durationMs)
+      return
+    }
+    task.status = 'done'
+    task.error = null
+    task.result = clip(result.finalText, MAX_REVIEW_TEXT)
+    if (this.quotaActive() || this.state.quota.limitedUntil !== null) this.clearQuota(true)
+    const text = markerless(result.finalText)
+    const chatText = clip(text, MAX_CHAT_TEXT)
+    this.addMessage({
+      author: 'codex',
+      kind: 'message',
+      text: chatText,
+      meta: {
+        taskId: task.id,
+        durationMs: result.durationMs,
+        attempts: task.attempts,
+        process: task.processLog.slice(-30),
+        logPath: task.logPath,
+        ...(task.round > 0 ? { round: task.round } : {}),
+      },
+    })
+    const autoReview = this.state.settings.autoReview && task.kind !== 'handoff'
+    if (autoReview) {
+      task.autoReviewRequestedAt = nowMs()
+      this.forceReviewText(task, result, task.round, this.state.settings.maxAutoReviewRounds)
+    }
+    this.bump()
+    this.persistNow()
+    this.schedulePump()
+  }
+
+  finishTaskFailure(task, message, label, durationMs) {
+    task.status = 'failed'
+    task.progress = ''
+    task.finishedAt = nowMs()
+    task.durationMs = durationMs
+    task.error = clip(message, 4000)
+    this.addSystemError(`${label}：任务 #${task.id.replace(/^task-/, '')}「${task.title}」\n${clip(message, 1600)}`, task.id)
+    this.bump()
+    this.persistNow()
+    this.schedulePump()
+  }
+
+  finishTaskCancelled(task) {
+    task.status = 'cancelled'
+    task.progress = ''
+    task.finishedAt = nowMs()
+    task.resumeAt = null
+    task.error = '已取消'
+    task.cancelRequested = false
+    this.addSystemStatus(`Codex 任务 #${task.id.replace(/^task-/, '')} 已取消。`, task.id)
+    this.bump()
+    this.persistNow()
+    this.schedulePump()
+  }
+
+  clearQuota(requeueWaiting) {
+    const hadQuota = this.state.quota.limitedUntil !== null
+    this.state.quota.limitedUntil = null
+    this.state.quota.message = ''
+    this.state.quota.updatedAt = nowMs()
+    this.state.quota.lastResetText = null
+    this.state.quota.fallback = false
+    if (requeueWaiting && this.state.settings.autoResume) {
+      for (const task of this.state.tasks) {
+        if (task.status === 'waiting_quota') {
+          task.status = 'queued'
+          task.resumeAt = null
+          task.error = null
+        }
+      }
+    } else {
+      // The quota window is no longer a meaningful retry time once the limit
+      // has been cleared without automatic requeueing.
+      for (const task of this.state.tasks) {
+        if (task.status === 'waiting_quota') task.resumeAt = null
+      }
+    }
+    if (hadQuota) this.bump()
+  }
+
+  clearQuotaManually() {
+    const hadQuota = this.state.quota.limitedUntil !== null
+    this.clearQuota(this.state.settings.autoResume)
+    if (hadQuota) {
+      this.addSystemStatus(this.state.settings.autoResume
+        ? '已手动清除 Codex 额度限制状态，等待中的任务会重新排队。'
+        : '已手动清除 Codex 额度限制状态，等待中的任务可在任务列表里手动继续。')
+      this.bump()
+      this.persistNow()
+      this.schedulePump()
+    }
+    return this.publicState()
+  }
+
+  handleQuotaFailure(task, result, now) {
+    const detected = result.quota
+    const fallbackMs = this.state.settings.quotaRetryFallbackMs
+    const rawRetryAt = quotaResumeAt(detected, now, fallbackMs)
+    const retryAt = Math.max(now + 60_000, rawRetryAt + RESET_MARGIN_MS)
+    const fallback = detected?.kind === 'fallback' || rawRetryAt === null
+    this.state.quota = {
+      limitedUntil: retryAt,
+      message: clip(result.errorText || 'Codex 额度受限', 1200),
+      updatedAt: now,
+      lastResetText: detected?.raw ?? null,
+      fallback,
+    }
+    task.status = 'waiting_quota'
+    task.progress = ''
+    task.finishedAt = null
+    task.resumeAt = retryAt
+    task.durationMs = result.durationMs
+    task.error = 'Codex 额度受限'
+    task.processLog = Array.isArray(result.processLog) ? result.processLog.slice(-80) : task.processLog
+    for (const queued of this.state.tasks) {
+      if (queued.status === 'queued') {
+        queued.status = 'waiting_quota'
+        queued.resumeAt = retryAt
+      }
+    }
+    const time = formatQuotaTime(retryAt, now)
+    const autoResume = this.state.settings.autoResume
+    const text = fallback
+      ? `Codex 额度已用完，没有解析到明确的恢复时间，将在 ${time} 左右自动再试。${autoResume ? '' : '自动续跑当前已关闭。'}`
+      : `Codex 额度已用完，预计 ${time} 恢复。${autoResume ? '到时会自动继续等待中的任务。' : '自动续跑当前已关闭；恢复后可在任务列表中手动继续。'}`
+    this.addSystemStatus(text, task.id)
+    this.diag(`quota limit on ${task.id}: retryAt=${new Date(retryAt).toISOString()} fallback=${String(fallback)} reset=${String(detected?.raw)}`)
+    this.bump()
+    this.persistNow()
+    this.schedulePump()
+  }
+
+  tick() {
+    if (this.disposed) return
+    const now = nowMs()
+    let changed = false
+    let message = null
+    if (this.state.quota.limitedUntil !== null && this.state.quota.limitedUntil <= now) {
+      const waiting = this.state.tasks.filter(task => task.status === 'waiting_quota')
+      this.clearQuota(this.state.settings.autoResume)
+      if (waiting.length > 0) {
+        message = this.state.settings.autoResume
+          ? 'Codex 额度窗口已恢复，继续处理等待中的任务。'
+          : 'Codex 额度窗口已恢复。自动续跑当前已关闭，等待中的任务可在任务列表里手动继续。'
+      }
+      changed = true
+    }
+    if (this.state.quota.limitedUntil === null && this.state.settings.autoResume) {
+      for (const task of this.state.tasks) {
+        if (task.status === 'waiting_quota' && (task.resumeAt === null || task.resumeAt <= now)) {
+          task.status = 'queued'
+          task.resumeAt = null
+          task.error = null
+          changed = true
+        }
+      }
+    }
+    if (changed) {
+      if (message !== null) this.addSystemStatus(message)
+      this.bump()
+      this.persistNow()
+    }
+    if (changed || this.state.tasks.some(task => task.status === 'queued')) this.schedulePump()
+  }
+
+  publicTask(task) {
+    return {
+      id: task.id,
+      title: task.title,
+      status: task.status,
+      source: task.source,
+      round: task.round,
+      rootTaskId: task.rootTaskId,
+      parentTaskId: task.parentTaskId ?? null,
+      createdAt: task.createdAt,
+      startedAt: task.startedAt,
+      finishedAt: task.finishedAt,
+      durationMs: task.durationMs,
+      attempts: task.attempts,
+      resumeAt: task.resumeAt,
+      error: task.error,
+      progress: task.progress,
+      bodyPreview: clip(task.body, 320),
+      contextId: task.contextId ?? null,
+      autoReviewRequestedAt: task.autoReviewRequestedAt,
+      cancelRequested: task.cancelRequested === true,
+    }
+  }
+
+  publicState() {
+    const now = nowMs()
+    let workerStatus = 'idle'
+    if (this.workerError !== null) workerStatus = 'error'
+    else if (this.workerAgent !== null) workerStatus = this.workerAgent.status
+    else if (this.workerPromise !== null || this.workerRetryTimer !== null) workerStatus = 'starting'
+    else if (this.disposed) workerStatus = 'offline'
+    let workerQueued = 0
+    try {
+      workerQueued = this.workerAgent === null
+        ? 0
+        : this.workerAgent.inbox.nextTurn.length + this.workerAgent.inbox.nextStep.length
+    } catch { workerQueued = 0 }
+    const codexLimited = this.quotaActive(now)
+    const activeTask = this.running === null ? null : this.findTask(this.running.taskId) ?? null
+    const queuedCount = this.state.tasks.filter(task => ['queued', 'waiting_quota'].includes(task.status)).length
+    const waitingCount = this.state.tasks.filter(task => task.status === 'waiting_quota').length
+    const leadSelection = this.currentLeadSelection()
+    const codexSelection = this.codexState()
+    return {
+      revision: this.state.revision,
+      room: {
+        name: this.state.room.name,
+        workspace: this.state.room.workspace,
+        createdAt: this.state.room.createdAt,
+        workerSessionId: this.state.room.workerSessionId,
+      },
+      settings: {
+        autoReview: this.state.settings.autoReview,
+        autoResume: this.state.settings.autoResume,
+        codexSandbox: this.state.settings.codexSandbox,
+      },
+      models: {
+        lead: {
+          provider: leadSelection.provider,
+          model: leadSelection.model,
+          reasoningEffort: leadSelection.reasoningEffort ?? '',
+          explicit: this.leadExplicitSelection() !== null,
+        },
+        codex: {
+          model: codexSelection.current.model,
+          reasoningEffort: codexSelection.current.reasoningEffort ?? '',
+          explicit: codexSelection.explicit,
+        },
+      },
+      quota: {
+        limited: codexLimited,
+        limitedUntil: codexLimited ? this.state.quota.limitedUntil : null,
+        message: this.state.quota.message,
+        updatedAt: this.state.quota.updatedAt,
+        fallback: this.state.quota.fallback,
+        resetLabel: codexLimited ? formatQuotaTime(this.state.quota.limitedUntil, now) : null,
+      },
+      members: {
+        deepseek: {
+          status: workerStatus,
+          queued: workerQueued,
+          model: leadSelection.model,
+          provider: leadSelection.provider,
+          reasoningEffort: leadSelection.reasoningEffort ?? '',
+          role: 'lead',
+          error: this.workerError,
+        },
+        codex: {
+          status: this.running !== null ? 'working' : (codexLimited ? 'limited' : 'idle'),
+          activeTaskId: activeTask?.id ?? null,
+          queued: queuedCount,
+          waiting: waitingCount,
+          limitedUntil: codexLimited ? this.state.quota.limitedUntil : null,
+          executable: this.executableInfo?.path ?? null,
+          executableSource: this.executableInfo?.source ?? null,
+          executableError: this.executableInfo?.path === null ? this.executableInfo?.error : null,
+          model: codexSelection.current.model,
+          reasoningEffort: codexSelection.current.reasoningEffort ?? '',
+        },
+      },
+      messages: this.state.messages.slice(-300),
+      tasks: this.state.tasks.slice(-40).map(task => this.publicTask(task)),
+      contexts: this.state.contexts.map(context => ({
+        id: context.id,
+        source: context.source,
+        sourceId: context.sourceId,
+        title: context.title,
+        target: context.target,
+        importedAt: context.importedAt,
+        transcriptRel: context.transcriptRel,
+        rawRel: context.rawRel,
+        userMessages: context.userMessages,
+        assistantMessages: context.assistantMessages,
+        toolCalls: context.toolCalls,
+        handoff: context.handoff,
+        handoffTaskId: context.handoffTaskId,
+      })),
+      runtime: {
+        now,
+        executableVerified: this.executableInfo !== null,
+        workerTools: this.workerToolNames,
+        busy: this.running !== null,
+      },
+    }
+  }
+
+  describe(limit = 12) {
+    const n = Math.max(1, Math.min(30, Number.isFinite(limit) ? Math.floor(limit) : 12))
+    const state = this.publicState()
+    const authorLabel = { user: '用户', deepseek: 'DeepSeek 领队', codex: 'Codex', system: '系统' }
+    const deepseek = state.members.deepseek
+    const codex = state.members.codex
+    const lines = []
+    lines.push(`Codex 工作组「${state.room.name}」`)
+    lines.push(`工作目录：${state.room.workspace}`)
+    lines.push(`DeepSeek 领队：${deepseek.status}${deepseek.error ? `（${deepseek.error}）` : ''}，队列 ${deepseek.queued}，模型 ${deepseek.provider}/${deepseek.model}${deepseek.reasoningEffort ? `（思考强度 ${effortLabel(deepseek.reasoningEffort)}）` : ''}`)
+    lines.push(`Codex：${codex.status}${codex.activeTaskId ? `，正在处理 ${codex.activeTaskId}` : ''}，等待/排队 ${codex.queued}${state.quota.limited ? `，额度预计 ${state.quota.resetLabel} 恢复` : ''}${codex.model ? `，模型 ${codex.model}${codex.reasoningEffort ? `（${effortLabel(codex.reasoningEffort)}）` : ''}` : ''}`)
+    if (codex.executableError) lines.push(`Codex 程序：${codex.executableError}`)
+    else if (codex.executable) lines.push(`Codex 程序：${codex.executable}`)
+    if (state.runtime.workerTools.length > 0) lines.push(`领队可见工具：${state.runtime.workerTools.join(', ')}`)
+    if (state.contexts.length > 0) {
+      const latest = state.contexts[state.contexts.length - 1]
+      const direction = latest.source === 'codex' ? 'Codex → DeepSeek' : 'DeepSeek → Codex'
+      lines.push(`已导入历史对话：${state.contexts.length} 份（最近：${direction}「${clip(latest.title, 80)}」）`)
+    }
+    const recentTasks = state.tasks.slice(-8)
+    if (recentTasks.length > 0) {
+      lines.push('任务：')
+      for (const task of recentTasks) {
+        const tail = task.status === 'waiting_quota' && Number.isFinite(task.resumeAt)
+          ? `（预计 ${formatQuotaTime(task.resumeAt, Date.now())} 继续）`
+          : task.error ? `（${clip(task.error, 160)}）` : ''
+        lines.push(`- ${task.id} [${task.status}] ${task.title}${tail}`)
+      }
+    }
+    lines.push(`最近 ${Math.min(n, state.messages.length)} 条消息：`)
+    for (const message of state.messages.slice(-n)) {
+      const time = new Date(message.time)
+      const stamp = `${String(time.getHours()).padStart(2, '0')}:${String(time.getMinutes()).padStart(2, '0')}`
+      const flat = message.text.replace(/\s+/g, ' ').trim()
+      lines.push(`- [${stamp}] ${authorLabel[message.author] ?? message.author}：${clip(flat, 700)}`)
+    }
+    return lines.join('\n')
+  }
+
+  async handleRpc(method, args = {}) {
+    switch (method) {
+      case 'state':
+        return this.publicState()
+      case 'send':
+        return this.sendUserMessage(args.text, 'window')
+      case 'setWorkspace':
+        return this.setWorkspace(args.workspace)
+      case 'setSettings':
+        return this.updateSettings(args)
+      case 'cancelTask':
+        return this.cancelTask(args.taskId)
+      case 'retryTask':
+        return this.retryTask(args.taskId)
+      case 'contextSources':
+        return this.contextSources(args)
+      case 'importContext':
+        return this.importContext(args)
+      case 'modelOptions':
+        return this.modelOptions(args)
+      case 'setModel':
+        return this.setModel(args)
+      default:
+        throw new WorkgroupError('workgroup/unknown-method', `未知的工作组操作：${String(method)}`)
+    }
+  }
+}
+
+export { LEAD_ALLOWED_TOOLS }

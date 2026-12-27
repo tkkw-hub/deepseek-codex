@@ -1,0 +1,759 @@
+/**
+ * Zero-dependency tests for the workgroup's pure pieces. Run with:
+ *   node codex-workgroup/tests/run-tests.mjs
+ */
+
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+
+import { detectQuotaLimit, quotaResumeAt } from '../host/quota.js'
+import { runCodex } from '../host/codex.js'
+import { WorkgroupEngine } from '../host/engine.js'
+import {
+  handoffSafeCodexEffort, listDshModelOptions, parseCodexConfigText, readCodexCatalog,
+  resolveCodexState, validateCodexSelection,
+} from '../host/models.js'
+import {
+  cleanContextTitle, isVisibleCodexThread, isVisibleDeepSeekHeader,
+  renderCodexTranscript, renderDeepSeekTranscript,
+} from '../host/contexts.js'
+import {
+  buildCodexHandoffBody, buildCodexPrompt, buildContextHandoffPrompt, buildUserWakePrompt, contextBriefingLines,
+} from '../host/prompts.js'
+import { bridgeToolEligibility } from '../index.js'
+
+const OK = (name) => console.log(`ok - ${name}`)
+
+// ---------------------------------------------------------------------------
+// quota parsing
+const base = new Date('2026-12-27T17:00:00+08:00').getTime()
+assert.equal(detectQuotaLimit('ordinary ENOENT failure', base), null)
+{
+  const q = detectQuotaLimit('You’ve hit your usage limit ... try again at 6:58 PM.', base)
+  assert.equal(q.kind, 'absolute')
+  assert.equal(q.raw, '6:58 PM')
+  assert.equal(new Date(q.at).getHours(), 18)
+  assert.equal(new Date(q.at).getMinutes(), 58)
+  assert.equal(new Date(q.at).getDate(), 27)
+  const late = detectQuotaLimit('usage limit; try again at 6:58 PM', new Date('2026-12-27T20:00:00+08:00').getTime())
+  assert.equal(new Date(late.at).getDate(), 28)
+  const rel = detectQuotaLimit('usage limit hit; try again in 3 hours 5 minutes', base)
+  assert.equal(rel.kind, 'relative')
+  assert.equal(rel.at - base, (3 * 60 + 5) * 60_000)
+}
+assert.equal(detectQuotaLimit('usage limit reached but no timing', base).kind, 'fallback')
+assert.equal(quotaResumeAt({ at: null, kind: 'fallback' }, base, 60_000), base + 60_000)
+OK('quota parsing')
+
+// ---------------------------------------------------------------------------
+// bridge-tool eligibility across restarts
+assert.equal(bridgeToolEligibility({
+  agentId: 'session-root', workerId: 'session-worker', preset: 'standard',
+  header: { origin: undefined, delegationDepth: 0 },
+}), true, 'a restored root Session may carry delegationDepth 0')
+assert.equal(bridgeToolEligibility({
+  agentId: 'session-child', workerId: 'session-worker', preset: 'standard',
+  header: { origin: 'subagent', delegationDepth: 1 },
+}), false)
+assert.equal(bridgeToolEligibility({
+  agentId: 'session-child', workerId: 'session-worker', preset: 'standard',
+  header: { delegationDepth: 1 },
+}), false)
+assert.equal(bridgeToolEligibility({
+  agentId: 'session-qq', workerId: 'session-worker', preset: 'qq-chat-v2',
+  header: { delegationDepth: 0 },
+}), false)
+assert.equal(bridgeToolEligibility({
+  agentId: 'session-worker', workerId: 'session-worker', preset: 'standard',
+  header: { delegationDepth: 0 },
+}), false)
+OK('bridge tool eligibility')
+
+// ---------------------------------------------------------------------------
+// imported conversation eligibility, titles and transcripts
+assert.equal(
+  cleanContextTitle('# Files mentioned by the user:\n\n## My request:\n接手这个项目', ''),
+  '接手这个项目',
+)
+assert.equal(
+  cleanContextTitle('# Files mentioned by the user:\n\n## 示例项目-AI官网改稿.md: C:/tmp/x.md\n\n## My request:', ''),
+  '示例项目-AI官网改稿',
+)
+assert.equal(cleanContextTitle('', '', '未命名对话'), '未命名对话')
+assert.equal(isVisibleCodexThread({ id: 't1', source: 'vscode', first_user_message: 'hello' }), true)
+assert.equal(isVisibleCodexThread({ id: 't2', source: '{"subagent":{"other":"guardian"}}', first_user_message: '' }), false)
+assert.equal(isVisibleCodexThread({ id: 't3', source: 'exec', first_user_message: '你正在一个多人工作群中作为 Codex 执行任务。' }), false)
+assert.equal(isVisibleCodexThread({ id: 't4', source: 'exec', first_user_message: 'Reply with exactly OK and nothing else.' }), false)
+assert.equal(isVisibleCodexThread({ id: 't5', source: 'exec', first_user_message: '[历史对话交接任务]' }), false)
+const rootHeader = { id: 'session-root', cwd: 'C:\\work\\project', createdAt: 1, delegationDepth: 0, agentPreset: 'standard' }
+assert.equal(isVisibleDeepSeekHeader(rootHeader, 'session-worker'), true)
+assert.equal(isVisibleDeepSeekHeader({ ...rootHeader, id: 'session-worker' }, 'session-worker'), false)
+assert.equal(isVisibleDeepSeekHeader({ ...rootHeader, origin: 'side' }, 'session-worker'), false)
+assert.equal(isVisibleDeepSeekHeader({ ...rootHeader, delegationDepth: 1 }, 'session-worker'), false)
+assert.equal(isVisibleDeepSeekHeader({ ...rootHeader, agentPreset: 'qq-chat-v2' }, 'session-worker'), false)
+assert.equal(isVisibleDeepSeekHeader({ ...rootHeader, cwd: path.join(os.tmpdir(), 'dsh-probe') }, 'session-worker'), false)
+
+const codexRollout = [
+  JSON.stringify({ timestamp: '2026-12-27T10:00:00.000Z', type: 'session_meta', payload: { id: 't1', cwd: 'C:\\work' } }),
+  JSON.stringify({ timestamp: '2026-12-27T10:00:01.000Z', type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '开始处理' }] } }),
+  JSON.stringify({ timestamp: '2026-12-27T10:00:02.000Z', type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<environment_context>\n<cwd>C:\\work</cwd>\n</environment_context>' }] } }),
+  JSON.stringify({ timestamp: '2026-12-27T10:00:03.000Z', type: 'response_item', payload: { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'hidden developer note' }] } }),
+  JSON.stringify({ timestamp: '2026-12-27T10:00:04.000Z', type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '好的，我来处理。' }] } }),
+  JSON.stringify({ timestamp: '2026-12-27T10:00:05.000Z', type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', input: 'console.log(1)', call_id: 'call-1' } }),
+  JSON.stringify({ timestamp: '2026-12-27T10:00:06.000Z', type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: 'call-1', output: [{ type: 'input_text', text: 'OUTPUT-123' }, { type: 'input_text', text: 'B'.repeat(9000) }] } }),
+  JSON.stringify({ timestamp: '2026-12-27T10:00:07.000Z', type: 'response_item', payload: { type: 'function_call', name: 'read', arguments: '{"file_path":"a"}', call_id: 'call-2' } }),
+  JSON.stringify({ timestamp: '2026-12-27T10:00:08.000Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'call-2', output: 'FILE-CONTENT' } }),
+].join('\n')
+{
+  const rendered = renderCodexTranscript({
+    title: '测试 Codex 对话', sourceId: 't1', cwd: 'C:\\work',
+    createdAt: Date.parse('2026-12-27T10:00:00Z'), updatedAt: Date.parse('2026-12-27T10:00:08Z'),
+    rawFileName: 't1.raw.jsonl', rawBytes: 1234, rawText: codexRollout,
+  })
+  assert.equal(rendered.stats.userMessages, 1)
+  assert.equal(rendered.stats.assistantMessages, 1)
+  assert.equal(rendered.stats.toolCalls, 2)
+  assert.equal(rendered.stats.toolOutputs, 2)
+  assert.equal(rendered.stats.skippedContextMessages, 2)
+  assert.match(rendered.markdown, /# Codex 历史对话：测试 Codex 对话/)
+  assert.match(rendered.markdown, /### 用户 #1/)
+  assert.match(rendered.markdown, /开始处理/)
+  assert.match(rendered.markdown, /工具调用 · exec/)
+  assert.match(rendered.markdown, /OUTPUT-123/)
+  assert.match(rendered.markdown, /已截断/)
+  assert.doesNotMatch(rendered.markdown, /hidden developer note/)
+  assert.match(rendered.markdown, /用户消息索引/)
+}
+
+const deepSeekEvents = [
+  { type: 'session/title', seq: 1, time: 1000, data: { title: '旧 DeepSeek 对话' } },
+  { type: 'user/message', seq: 8, time: 2000, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '继续完成这件事' }, { type: 'image', attachment: { attachmentId: 'sha256:abc', name: 'screen.png', width: 10, height: 20 } }] } },
+  { type: 'developer/message', seq: 9, time: 2100, data: { message: { content: [{ type: 'text', text: 'hidden developer' }] } } },
+  { type: 'assistant/message', seq: 16, time: 3000, data: { message: { content: [{ type: 'reasoning', text: 'hidden reasoning' }, { type: 'text', text: '我已经检查过。' }] } } },
+  { type: 'tool/call', seq: 20, time: 3100, data: { name: 'read', arguments: '{"file_path":"a.txt"}', callId: 'c1' } },
+  { type: 'tool/result', seq: 21, time: 3200, data: { toolCallId: 'c1', message: { content: [{ type: 'text', text: `RESULT-${'C'.repeat(9000)}` }] } } },
+  { type: 'user/message', seq: 30, time: 4000, data: { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'runtime-injection' }] } },
+  { type: 'compaction/summary', seq: 40, time: 5000, data: { summary: [{ type: 'text', text: '压缩摘要内容' }] } },
+]
+{
+  const header = { id: 'session-test', createdAt: 1000, cwd: 'C:\\work\\project', agentPreset: 'standard' }
+  const rendered = renderDeepSeekTranscript({
+    title: '旧 DeepSeek 对话', header, events: deepSeekEvents,
+    rawFileName: 'x.raw.jsonl', rawBytes: 4321,
+  })
+  assert.equal(rendered.stats.userMessages, 1)
+  assert.equal(rendered.stats.assistantMessages, 1)
+  assert.equal(rendered.stats.toolCalls, 1)
+  assert.equal(rendered.stats.toolOutputs, 1)
+  assert.equal(rendered.stats.summaries, 1)
+  assert.equal(rendered.stats.skippedContexts, 2)
+  assert.match(rendered.markdown, /# DeepSeek 历史对话：旧 DeepSeek 对话/)
+  assert.match(rendered.markdown, /继续完成这件事/)
+  assert.match(rendered.markdown, /我已经检查过/)
+  assert.match(rendered.markdown, /工具调用 · read · c1 · seq 20/)
+  assert.match(rendered.markdown, /RESULT-/)
+  assert.match(rendered.markdown, /已截断/)
+  assert.match(rendered.markdown, /压缩摘要内容/)
+  assert.match(rendered.markdown, /图片附件/)
+  assert.doesNotMatch(rendered.markdown, /hidden developer/)
+  assert.doesNotMatch(rendered.markdown, /hidden reasoning/)
+  assert.match(rendered.markdown, /用户消息索引/)
+}
+
+const sampleContext = {
+  source: 'codex', target: 'deepseek', title: '旧 Codex 项目',
+  transcriptPath: 'C:\\work\\.workgroup\\contexts\\a.md',
+  rawPath: 'C:\\work\\.workgroup\\contexts\\a.raw.jsonl',
+  userMessages: 3, assistantMessages: 4, toolCalls: 5,
+}
+{
+  const briefing = contextBriefingLines([sampleContext]).join('\n')
+  assert.match(briefing, /Codex → DeepSeek 接手/)
+  assert.match(briefing, /a\.md/)
+  const wake = buildUserWakePrompt({
+    text: '继续', workspace: 'C:\\work', quotaLine: '当前没有检测到额度限制', taskSummary: '', bothMentioned: false,
+    contexts: [sampleContext],
+  })
+  assert.match(wake, /a\.md/)
+  const handoff = buildContextHandoffPrompt({ context: sampleContext, contexts: [sampleContext], workspace: 'C:\\work' })
+  assert.match(handoff, /历史对话交接/)
+  assert.match(handoff, /只读/)
+  assert.match(handoff, /a\.md/)
+  assert.match(handoff, /不要重做已完成的部分/)
+  assert.match(handoff, /不要修改、创建或删除任何文件/)
+  assert.match(handoff, /\[WG_INTERNAL kind=user\]$/)
+  const codexBody = buildCodexHandoffBody({
+    context: { ...sampleContext, source: 'deepseek', target: 'codex', title: '旧 DeepSeek 项目' },
+    workspace: 'C:\\work',
+  })
+  assert.ok(codexBody.startsWith('[历史对话交接任务]'))
+  assert.match(codexBody, /a\.md/)
+  assert.match(codexBody, /不要重做已完成的部分/)
+  assert.match(codexBody, /只读/)
+  const handoffTaskPrompt = buildCodexPrompt({
+    task: { id: 'task-9', kind: 'handoff', body: codexBody },
+    workspace: 'C:\\work',
+    contexts: [],
+  })
+  assert.match(handoffTaskPrompt, /只读/)
+  assert.match(handoffTaskPrompt, /不要修改、创建或删除任何文件/)
+  assert.doesNotMatch(handoffTaskPrompt, /直接动手完成/)
+  const normalTaskPrompt = buildCodexPrompt({
+    task: { id: 'task-10', kind: 'task', body: '修复测试' },
+    workspace: 'C:\\work',
+    contexts: [],
+  })
+  assert.match(normalTaskPrompt, /直接动手完成/)
+}
+OK('imported context eligibility, titles, transcripts and prompts')
+
+// ---------------------------------------------------------------------------
+// Codex JSONL runner with deterministic fake children
+function fakeCodex(events, exitCode, stderrText = '') {
+  const calls = []
+  const spawnImpl = (executable, args, options) => {
+    calls.push({ executable, args, options })
+    const child = new EventEmitter()
+    child.pid = 424242
+    child.stdin = new PassThrough()
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.killed = false
+    child.kill = () => {
+      child.killed = true
+      child.emit('close', null, 'SIGKILL')
+    }
+    let input = ''
+    child.stdin.on('data', chunk => { input += chunk.toString('utf8') })
+    child.stdin.on('finish', () => {
+      setTimeout(() => {
+        for (const event of events) child.stdout.write(`${JSON.stringify(event)}\n`)
+        if (stderrText !== '') child.stderr.write(stderrText)
+        child.stdout.end()
+        child.stderr.end()
+        setTimeout(() => child.emit('close', exitCode, null), 5)
+      }, 5)
+    })
+    return child
+  }
+  return { spawnImpl, calls }
+}
+
+{
+  const { spawnImpl, calls } = fakeCodex([
+    { type: 'thread.started', thread_id: '01a2-test' },
+    { type: 'turn.started' },
+    { type: 'item.started', item: { id: 'item_1', type: 'command_execution', command: 'echo hello', status: 'in_progress' } },
+    { type: 'item.completed', item: { id: 'item_1', type: 'command_execution', command: 'echo hello', exit_code: 0, status: 'completed' } },
+    { type: 'item.completed', item: { id: 'item_2', type: 'agent_message', text: 'All done.\n可交给 DeepSeek：整理说明。' } },
+    { type: 'turn.completed' },
+  ], 0)
+  const result = await runCodex({
+    executable: '/fake/codex', cwd: process.cwd(), prompt: 'do the thing', spawnImpl,
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.finalText, 'All done.\n可交给 DeepSeek：整理说明。')
+  assert.equal(result.quota, null)
+  assert.equal(result.threadId, '01a2-test')
+  assert.match(result.processLog[0], /echo hello/)
+  assert.match(calls[0].args.join(' '), /--ask-for-approval never --sandbox workspace-write exec/)
+  assert.match(calls[0].args.join(' '), / -$/)
+}
+OK('Codex successful JSONL run')
+
+{
+  const { spawnImpl, calls } = fakeCodex([
+    { type: 'thread.started', thread_id: '01a2-model' },
+    { type: 'turn.started' },
+    { type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text: 'ok' } },
+    { type: 'turn.completed' },
+  ], 0)
+  const result = await runCodex({
+    executable: '/fake/codex', cwd: process.cwd(), prompt: 'do the thing',
+    model: 'gpt-6.3-astra', reasoningEffort: 'persistent', spawnImpl,
+  })
+  assert.equal(result.ok, true)
+  const args = calls[0].args
+  assert.equal(args[args.length - 1], '-')
+  assert.match(args.join(' '), /--model gpt-6\.3-astra --effort persistent -$/)
+}
+OK('Codex model and persistent effort flags')
+
+{
+  const limit = 'You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage or try again at 6:58 PM.'
+  const { spawnImpl } = fakeCodex([
+    { type: 'thread.started', thread_id: '01a2-limit' },
+    { type: 'turn.started' },
+    { type: 'error', message: limit },
+    { type: 'turn.failed', error: { message: limit } },
+  ], 1)
+  const result = await runCodex({
+    executable: '/fake/codex', cwd: process.cwd(), prompt: 'do the thing', spawnImpl,
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.quota.kind, 'absolute')
+  assert.equal(result.quota.raw, '6:58 PM')
+  assert.match(result.errorText, /usage limit/)
+}
+OK('Codex quota failure')
+
+{
+  const { spawnImpl } = fakeCodex([
+    { type: 'thread.started', thread_id: '01a2-empty' },
+    { type: 'turn.started' },
+    { type: 'turn.completed' },
+  ], 0)
+  const result = await runCodex({
+    executable: '/fake/codex', cwd: process.cwd(), prompt: 'do the thing', spawnImpl,
+  })
+  assert.equal(result.ok, false)
+  assert.match(result.errorText, /未返回最终文本|最终文本/)
+}
+OK('Codex missing final answer')
+
+// ---------------------------------------------------------------------------
+// Engine transitions with a minimal context
+function makeEngine(options = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-workgroup-test-'))
+  const codexHome = path.join(dir, 'codex-home')
+  fs.mkdirSync(codexHome, { recursive: true })
+  const services = options.services ?? {}
+  const ctx = {
+    agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'test-model', reasoningEffort: 'off' }) },
+    agents: { get: () => undefined, list: () => [] },
+    get: (name) => services[name],
+    on: () => () => {},
+  }
+  const engine = new WorkgroupEngine(ctx, { workspace: process.cwd(), stateDir: dir, codexHome, ...(options.config ?? {}) })
+  engine.persistNow = () => {}
+  engine.schedulePump = () => {}
+  engine.reviewPrompts = []
+  engine.enqueueWorkerWake = (prompt) => { engine.reviewPrompts.push(prompt) }
+  return { engine, dir, codexHome }
+}
+
+function makeTask(engine, id, extra = {}) {
+  const now = Date.now()
+  const task = {
+    id, title: `Task ${id}`, body: 'Fix the tests and report commands.',
+    source: 'lead', parentTaskId: null, rootTaskId: id, round: 0, status: 'queued',
+    createdAt: now, startedAt: now, finishedAt: null, durationMs: null, attempts: 1,
+    resumeAt: null, error: null, progress: '', processLog: [], logPath: null, result: null,
+    threadId: null, originalRequest: null, roundNote: null, autoReviewRequestedAt: null, ...extra,
+  }
+  engine.state.tasks.push(task)
+  return task
+}
+
+function fakeRun(overrides = {}) {
+  return {
+    ok: true, exitCode: 0, signal: null, threadId: 'thr-1', finalText: 'Done. Tests pass.',
+    errors: [], errorText: '', warnings: [], processLog: ['$ npm test'], quota: null,
+    timedOut: false, aborted: false, spawnError: null, durationMs: 1234, logPath: null,
+    sawTurnCompleted: true, sawTurnFailed: false, ...overrides,
+  }
+}
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    const task = makeTask(engine, 'task-1')
+    engine.completeCodexRun(task, fakeRun())
+    assert.equal(task.status, 'done')
+    assert.equal(task.result, 'Done. Tests pass.')
+    assert.equal(engine.state.messages.filter(m => m.author === 'codex' && m.kind === 'message').length, 1)
+    assert.equal(engine.reviewPrompts.length, 1)
+    assert.match(engine.reviewPrompts[0], /Done\. Tests pass\./)
+    assert.match(engine.reviewPrompts[0], /第 0 轮自动复查/)
+    assert.match(engine.reviewPrompts[0], /WG_INTERNAL kind=review task=task-1 round=0/)
+    assert.ok(Number.isFinite(task.autoReviewRequestedAt))
+    engine.state.settings.autoReview = false
+    const second = makeTask(engine, 'task-2')
+    engine.completeCodexRun(second, fakeRun({ finalText: 'Second done.' }))
+    assert.equal(engine.reviewPrompts.length, 1)
+    assert.equal(second.status, 'done')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('auto-review wake on Codex completion')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    engine.state.settings.autoResume = true
+    const task = makeTask(engine, 'task-1', { status: 'running' })
+    const queued = makeTask(engine, 'task-2', { status: 'queued' })
+    const now = Date.now()
+    engine.handleQuotaFailure(task, fakeRun({
+      ok: false, exitCode: 1, finalText: '', quota: { at: now + 5_000, raw: '5 seconds', kind: 'absolute' }, errorText: 'usage limit next at 17:01',
+    }), now)
+    assert.equal(task.status, 'waiting_quota')
+    assert.equal(queued.status, 'waiting_quota')
+    assert.ok(engine.state.quota.limitedUntil >= now + 60_000)
+    assert.equal(engine.reviewPrompts.length, 0)
+    // Simulate the clock reaching the reset instant.
+    engine.state.quota.limitedUntil = Date.now() - 1
+    task.resumeAt = Date.now() - 1
+    queued.resumeAt = Date.now() - 1
+    engine.tick()
+    assert.equal(engine.state.quota.limitedUntil, null)
+    assert.equal(task.status, 'queued')
+    assert.equal(queued.status, 'queued')
+    assert.ok(engine.state.messages.some(m => /额度窗口已恢复/.test(m.text)))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('quota wait and automatic requeue')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    engine.state.settings.autoResume = false
+    const task = makeTask(engine, 'task-1', { status: 'running' })
+    const now = Date.now()
+    engine.handleQuotaFailure(task, fakeRun({
+      ok: false, exitCode: 1, finalText: '', quota: { at: null, raw: null, kind: 'fallback' }, errorText: 'usage limit no time',
+    }), now)
+    assert.equal(task.status, 'waiting_quota')
+    engine.state.quota.limitedUntil = Date.now() - 1
+    engine.tick()
+    assert.equal(engine.state.quota.limitedUntil, null)
+    assert.equal(task.status, 'waiting_quota')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('auto-resume off keeps waiting tasks for manual retry')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    engine.state.settings.maxAutoReviewRounds = 2
+    engine.state.room.workerSessionId = 'session-test'
+    const parent = makeTask(engine, 'task-1', { status: 'done', rootTaskId: 'task-1' })
+    engine.workerTurnContext = { kind: 'review', taskId: parent.id, round: 1 }
+    const message = engine.dispatchFromLead({ task: 'Fix the failing line', title: 'Fix round' })
+    assert.match(message, /已交给 Codex/)
+    const child = engine.state.tasks[engine.state.tasks.length - 1]
+    assert.equal(child.round, 2)
+    assert.equal(child.rootTaskId, 'task-1')
+    assert.equal(child.parentTaskId, 'task-1')
+    engine.workerTurnContext = { kind: 'review', taskId: 'task-1', round: 2 }
+    assert.throws(() => engine.dispatchFromLead({ task: 'One more fix' }), /自动复查已到达上限/)
+    engine.workerTurnContext = { kind: 'user' }
+    const fresh = engine.dispatchFromLead({ task: 'A new task' })
+    assert.match(fresh, /已交给 Codex/)
+    const newTask = engine.state.tasks[engine.state.tasks.length - 1]
+    assert.equal(newTask.round, 0)
+    assert.equal(newTask.rootTaskId, newTask.id)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('lead dispatch lineage and automatic-review cap')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    let attempts = 0
+    engine.ensureWorker = async () => {
+      attempts += 1
+      if (attempts < 3) throw new Error('preset tools not ready')
+      return { id: 'stub-worker' }
+    }
+    engine.scheduleWorkerRetry = () => {
+      setTimeout(() => engine.startWorkerWithRetry(), 1)
+    }
+    engine.workerError = 'boot failure'
+    engine.startWorkerWithRetry()
+    await new Promise(resolve => setTimeout(resolve, 40))
+    assert.equal(attempts, 3)
+    assert.equal(engine.workerError, null)
+    assert.equal(engine.workerRetryCount, 0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('worker startup retry after a transient boot-race failure')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    const fakeExport = (source, id, title) => async () => ({
+      source, sourceId: id, title, cwd: 'C:\\work', importedAt: Date.now(),
+      transcriptPath: `C:\\work\\.workgroup\\contexts\\${source}-${id}.md`,
+      rawPath: `C:\\work\\.workgroup\\contexts\\${source}-${id}.raw.jsonl`,
+      transcriptRel: `.workgroup/contexts/${source}-${id}.md`,
+      rawRel: `.workgroup/contexts/${source}-${id}.raw.jsonl`,
+      userMessages: 2, assistantMessages: 3, toolCalls: 4, toolOutputs: 4,
+      transcriptBytes: 1024, rawBytes: 2048, assetCount: 0,
+    })
+    engine.exportContextForImport = fakeExport('codex', 'thread-1', '旧 Codex 项目')
+    await engine.importContext({ source: 'codex', id: 'thread-1', handoff: true })
+    assert.equal(engine.state.contexts.length, 1)
+    assert.equal(engine.state.tasks.length, 0)
+    assert.equal(engine.reviewPrompts.length, 1)
+    assert.match(engine.reviewPrompts[0], /历史对话交接/)
+    assert.match(engine.reviewPrompts[0], /codex-thread-1\.md/)
+    assert.match(engine.reviewPrompts[0], /\[WG_INTERNAL kind=user\]$/)
+    const first = engine.state.contexts[0]
+    assert.equal(first.target, 'deepseek')
+    assert.equal(first.handoff, true)
+    let lastMessage = engine.state.messages[engine.state.messages.length - 1]
+    assert.equal(lastMessage.author, 'system')
+    assert.match(lastMessage.text, /已通知 DeepSeek 领队/)
+    assert.equal(lastMessage.meta.contextId, first.id)
+
+    engine.exportContextForImport = fakeExport('deepseek', 'session-1', '旧 DeepSeek 项目')
+    await engine.importContext({ source: 'deepseek', id: 'session-1', handoff: false })
+    assert.equal(engine.state.contexts.length, 2)
+    assert.equal(engine.state.tasks.length, 0)
+    assert.equal(engine.reviewPrompts.length, 1)
+    lastMessage = engine.state.messages[engine.state.messages.length - 1]
+    assert.match(lastMessage.text, /未自动唤醒/)
+    assert.equal(engine.state.contexts[1].target, 'codex')
+    assert.equal(engine.state.contexts[1].handoff, false)
+
+    engine.exportContextForImport = fakeExport('deepseek', 'session-1', '旧 DeepSeek 项目')
+    const state = await engine.importContext({ source: 'deepseek', id: 'session-1', handoff: true })
+    assert.equal(engine.state.contexts.length, 3)
+    assert.equal(engine.state.tasks.length, 1)
+    const task = engine.state.tasks[0]
+    assert.equal(task.source, 'handoff')
+    assert.equal(task.status, 'queued')
+    assert.equal(task.kind, 'handoff')
+    assert.equal(task.sandboxMode, 'read-only')
+    assert.equal(task.contextId, engine.state.contexts[2].id)
+    assert.equal(engine.state.contexts[2].handoffTaskId, task.id)
+    assert.match(task.body, /^\[历史对话交接任务\]/)
+    assert.match(task.body, /deepseek-session-1\.md/)
+    assert.equal(state.contexts.length, 3)
+    lastMessage = engine.state.messages[engine.state.messages.length - 1]
+    assert.match(lastMessage.text, /已交给 Codex 阅读并整理/)
+    assert.match(lastMessage.text, /只读准备/)
+    assert.equal(engine.reviewPrompts.length, 1)
+    engine.completeCodexRun(task, fakeRun({ finalText: '只读摘要与下一步建议。' }))
+    assert.equal(task.status, 'done')
+    assert.equal(task.autoReviewRequestedAt, null)
+    assert.equal(engine.reviewPrompts.length, 1)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('context import handoff to DeepSeek / Codex and import-only')
+
+// ---------------------------------------------------------------------------
+// Model catalogs and switching
+function writeCodexModelFixture(codexHome) {
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), [
+    'model = "gpt-6.3-astra"',
+    'model_reasoning_effort = "high"',
+    '',
+    '[profiles.should-not-be-read]',
+    'model = "gpt-6.2-astra"',
+    'model_reasoning_effort = "low"',
+    '',
+  ].join('\n'))
+  fs.writeFileSync(path.join(codexHome, 'models_cache.json'), JSON.stringify({
+    models: [
+      {
+        slug: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra', visibility: 'list', priority: 2,
+        default_reasoning_level: 'low',
+        supported_reasoning_levels: [
+          { effort: 'low', description: 'Fast' },
+          { effort: 'high', description: 'Deep' },
+          { effort: 'persistent', description: 'Keep working on long-running tasks' },
+        ],
+      },
+      {
+        slug: 'gpt-6.2-astra', display_name: 'GPT-6.2-Astra', visibility: 'list', priority: 3,
+        default_reasoning_level: 'high',
+        supported_reasoning_levels: [
+          { effort: 'low', description: 'Fast' },
+          { effort: 'high', description: 'Deep' },
+        ],
+      },
+      {
+        slug: 'gpt-reserve', display_name: 'GPT Reserve', visibility: 'hide', priority: 1,
+        default_reasoning_level: 'high',
+        supported_reasoning_levels: [{ effort: 'high', description: 'Deep' }],
+      },
+    ],
+  }))
+}
+
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-workgroup-models-'))
+  try {
+    writeCodexModelFixture(dir)
+    assert.deepEqual(
+      parseCodexConfigText(fs.readFileSync(path.join(dir, 'config.toml'), 'utf8')),
+      { model: 'gpt-6.3-astra', reasoningEffort: 'high' },
+    )
+    assert.equal(readCodexCatalog(dir).models.length, 3)
+    const state = resolveCodexState({ codexHome: dir })
+    assert.deepEqual(state.current, { model: 'gpt-6.3-astra', reasoningEffort: 'high' })
+    assert.equal(state.explicit, false)
+    assert.ok(state.models.some(model => model.id === 'gpt-6.3-astra'))
+    assert.ok(!state.models.some(model => model.id === 'gpt-reserve'))
+    assert.equal(state.models.find(model => model.id === 'gpt-6.3-astra').efforts.find(effort => effort.id === 'persistent').description, 'Keep working on long-running tasks')
+
+    const explicit = resolveCodexState({ codexHome: dir, explicitModel: 'gpt-6.2-astra', explicitEffort: 'low' })
+    assert.deepEqual(explicit.current, { model: 'gpt-6.2-astra', reasoningEffort: 'low' })
+    assert.equal(explicit.explicit, true)
+    const hiddenCurrent = resolveCodexState({ codexHome: dir, explicitModel: 'gpt-reserve', explicitEffort: 'high' })
+    assert.equal(hiddenCurrent.current.model, 'gpt-reserve')
+    assert.ok(hiddenCurrent.models.some(model => model.id === 'gpt-reserve'))
+
+    const validated = validateCodexSelection({ codexHome: dir, model: 'gpt-6.3-astra', reasoningEffort: 'persistent' })
+    assert.equal(validated.effortName, '持续思考')
+    assert.equal(handoffSafeCodexEffort(validated.info, 'persistent'), 'high')
+    assert.equal(handoffSafeCodexEffort(validated.info, 'high'), 'high')
+    assert.throws(() => validateCodexSelection({ codexHome: dir, model: 'gpt-6.3-astra', reasoningEffort: 'ultra' }), /不支持思考强度/)
+    assert.throws(() => validateCodexSelection({ codexHome: dir, model: 'not-a-model', reasoningEffort: 'high' }), /找不到模型/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('Codex model catalog, config defaults and persistent validation')
+
+{
+  const llm = {
+    listProviders: async () => [
+      { id: 'deepseek-account', name: 'DeepSeek Account' },
+      { id: 'openai-codex', name: 'OpenAI Codex' },
+      { id: 'local', name: 'Local' },
+    ],
+    listModels: async (provider) => ({
+      'deepseek-account': [{ id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash' }],
+      'openai-codex': [{ id: 'gpt-6-astra', name: 'GPT-6 Astra' }],
+      local: [{ id: 'qwen3-8b', name: 'Qwen3 8B' }],
+    }[provider] ?? []),
+    resolveModelInfo: async (provider, model) => ({
+      'deepseek-account/deepseek-flash': { name: 'DeepSeek-V4.1-Flash', reasoning: { defaultEffort: 'max', efforts: [{ id: 'low', name: 'Low' }, { id: 'max', name: 'Max' }] } },
+      'openai-codex/gpt-6-astra': { name: 'GPT-6 Astra', reasoning: { defaultEffort: 'high', efforts: [{ id: 'minimal', name: 'Minimal' }, { id: 'high', name: 'High' }, { id: 'max', name: 'Max' }] } },
+      'local/qwen3-8b': { name: 'Qwen3 8B' },
+    }[`${provider}/${model}`]),
+  }
+  const options = await listDshModelOptions({ llm })
+  assert.equal(options.models.length, 3)
+  assert.equal(options.models[0].key, 'deepseek-account::deepseek-flash')
+  assert.deepEqual(options.models[0].efforts.map(effort => effort.id), ['low', 'max'])
+  assert.equal(options.models[0].defaultEffort, 'max')
+  assert.equal(options.models[2].key, 'local::qwen3-8b')
+  assert.deepEqual(options.models[2].efforts, [])
+}
+OK('DSH model catalog exposes reasoning efforts')
+
+{
+  const { engine, dir, codexHome } = makeEngine()
+  try {
+    writeCodexModelFixture(codexHome)
+    let state = await engine.setModel({ target: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'persistent' })
+    assert.equal(engine.state.settings.codexModel, 'gpt-6.3-astra')
+    assert.equal(engine.state.settings.codexReasoningEffort, 'persistent')
+    assert.deepEqual(state.models.codex, { model: 'gpt-6.3-astra', reasoningEffort: 'persistent', explicit: true })
+    assert.match(engine.state.messages[engine.state.messages.length - 1].text, /持续思考/)
+    const options = await engine.modelOptions()
+    assert.equal(options.codex.current.model, 'gpt-6.3-astra')
+    assert.equal(options.codex.current.reasoningEffort, 'persistent')
+    assert.ok(options.codex.models.some(model => model.id === 'gpt-6.3-astra' && model.efforts.some(effort => effort.id === 'persistent')))
+    await assert.rejects(
+      () => engine.setModel({ target: 'codex', model: 'gpt-6.3-astra', reasoningEffort: 'ultra' }),
+      /不支持思考强度/,
+    )
+    engine.running = {}
+    assert.throws(() => engine.setCodexModel({ model: 'gpt-6.2-astra', reasoningEffort: 'high' }), /正在运行任务/)
+    engine.running = null
+    state = await engine.setModel({ target: 'codex', model: 'gpt-6.2-astra', reasoningEffort: 'high' })
+    assert.equal(state.models.codex.model, 'gpt-6.2-astra')
+    assert.equal(state.models.codex.reasoningEffort, 'high')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('Codex model switching via engine and validation')
+
+{
+  const selected = []
+  const agent = {
+    status: 'idle',
+    model: {
+      current: () => selected.at(-1) ?? null,
+      select: (selection) => { selected.push({ ...selection }) },
+    },
+  }
+  const infos = {
+    'deepseek-account/deepseek-flash': { name: 'DeepSeek-V4.1-Flash', reasoning: { defaultEffort: 'max', efforts: [{ id: 'low', name: 'Low' }, { id: 'max', name: 'Max' }] } },
+    'openai-codex/gpt-6-astra': { name: 'GPT-6 Astra', reasoning: { defaultEffort: 'high', efforts: [{ id: 'minimal', name: 'Minimal' }, { id: 'high', name: 'High' }, { id: 'max', name: 'Max' }] } },
+    'local/qwen3-8b': { name: 'Qwen3 8B' },
+  }
+  const models = {
+    'deepseek-account': [{ id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash' }],
+    'openai-codex': [{ id: 'gpt-6-astra', name: 'GPT-6 Astra' }],
+    local: [{ id: 'qwen3-8b', name: 'Qwen3 8B' }],
+  }
+  const llm = {
+    listProviders: async () => [
+      { id: 'deepseek-account', name: 'DeepSeek Account' },
+      { id: 'openai-codex', name: 'OpenAI Codex' },
+      { id: 'local', name: 'Local' },
+    ],
+    listModels: async (provider) => models[provider] ?? [],
+    resolveModelInfo: async (provider, model) => infos[`${provider}/${model}`],
+    resolveCallConfig: async (selection) => {
+      const info = infos[`${selection.provider}/${selection.model}`]
+      if (info === undefined) throw new Error('model unavailable')
+      const efforts = info.reasoning?.efforts ?? []
+      if (selection.reasoningEffort !== undefined && !efforts.some(effort => effort.id === selection.reasoningEffort)) {
+        throw new Error('effort unavailable')
+      }
+      return { selection }
+    },
+  }
+  const { engine, dir } = makeEngine({ services: { llm } })
+  try {
+    engine.workerAgent = agent
+    await engine.setModel({ target: 'lead', provider: 'openai-codex', model: 'gpt-6-astra', reasoningEffort: 'max' })
+    assert.deepEqual(selected.at(-1), { provider: 'openai-codex', model: 'gpt-6-astra', reasoningEffort: 'max' })
+    assert.equal(engine.state.settings.leadProvider, 'openai-codex')
+    assert.equal(engine.state.settings.leadModel, 'gpt-6-astra')
+    assert.equal(engine.state.settings.leadReasoningEffort, 'max')
+    let state = engine.publicState()
+    assert.deepEqual(state.models.lead, { provider: 'openai-codex', model: 'gpt-6-astra', reasoningEffort: 'max', explicit: true })
+    assert.equal(state.members.deepseek.model, 'gpt-6-astra')
+    assert.match(engine.state.messages[engine.state.messages.length - 1].text, /GPT-6 Astra/)
+
+    await assert.rejects(
+      () => engine.setModel({ target: 'lead', provider: 'openai-codex', model: 'gpt-6-astra', reasoningEffort: 'ultra' }),
+      /不支持思考强度/,
+    )
+    agent.status = 'running'
+    await assert.rejects(
+      () => engine.setModel({ target: 'lead', provider: 'openai-codex', model: 'gpt-6-astra', reasoningEffort: 'max' }),
+      /正在处理消息/,
+    )
+    agent.status = 'idle'
+
+    const options = await engine.modelOptions()
+    assert.equal(options.lead.current.model, 'gpt-6-astra')
+    assert.ok(options.lead.models.some(item => item.provider === 'openai-codex' && item.id === 'gpt-6-astra' && item.efforts.some(effort => effort.id === 'max')))
+
+    await engine.setModel({ target: 'lead', provider: 'local', model: 'qwen3-8b', reasoningEffort: '' })
+    assert.deepEqual(selected.at(-1), { provider: 'local', model: 'qwen3-8b' })
+    state = engine.publicState()
+    assert.equal(state.models.lead.model, 'qwen3-8b')
+    assert.equal(state.models.lead.reasoningEffort, '')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('Lead model switching via engine')
+
+console.log('all workgroup tests passed')

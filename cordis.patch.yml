@@ -1,0 +1,9 @@
+- insert:
+    - id: codex-workgroup
+      name: '@local/codex-workgroup'
+      config:
+        # 首次打开工作组后，在右侧「工作目录」选择你的项目。
+        # 也可以取消下面这行的注释，改为一个固定的默认绝对路径：
+        # workspace: 'D:/your-project'
+        leadPreset: standard
+        roomName: 'Codex 工作组'

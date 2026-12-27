@@ -1,0 +1,71 @@
+{
+  "name": "@local/codex-workgroup",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Unofficial DeepSeek Harness sidebar workgroup with local Codex: DeepSeek lead, per-AI model/reasoning switching (including GPT-6.3-Astra persistent thinking), automatic review, quota-aware resume, and full historical conversation handoff.",
+  "license": "MIT",
+  "author": "tkkw-hub",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tkkw-hub/deepseek-codex.git"
+  },
+  "homepage": "https://github.com/tkkw-hub/deepseek-codex#readme",
+  "bugs": {
+    "url": "https://github.com/tkkw-hub/deepseek-codex/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "codex",
+    "openai-codex",
+    "multi-agent",
+    "ai-agent",
+    "workgroup"
+  ],
+  "scripts": {
+    "test": "node tests/run-tests.mjs"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.2"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "host",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "docs",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    }
+  },
+  "icon": "./icon.svg"
+}

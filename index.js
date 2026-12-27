@@ -115,7 +115,7 @@ export function apply(ctx, config = {}) {
   })
   const routes = []
   const routeMethods = [
-    'state', 'send', 'setWorkspace', 'setSettings', 'cancelTask', 'retryTask',
+    'state', 'send', 'recallMessage', 'setWorkspace', 'setSettings', 'cancelTask', 'retryTask',
     'contextSources', 'importContext',
     'modelOptions', 'setModel',
   ]

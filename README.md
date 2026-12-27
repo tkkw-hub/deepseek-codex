@@ -4,7 +4,7 @@
 
 > **English overview:** Codex Workgroup is an unofficial DeepSeek Harness plugin that puts a DeepSeek lead and the local OpenAI Codex CLI worker in one sidebar room. It provides lead triage, a serial Codex queue, automatic review, quota-aware resume, per-AI model/reasoning switching (including GPT-6.3-Astra `persistent`), and read-only historical-conversation handoff.
 
-- **当前版本**：`0.1.0`（早期公开版本，行为与接口可能随 DSH 更新调整）
+- **当前版本**：`0.2.0`（早期公开版本，行为与接口可能随 DSH 更新调整）
 - **验证环境**：Windows 11、DSH `0.3.0-rc.2`、Codex Desktop 26.x
 - **GitHub 仓库**：[tkkw-hub/deepseek-codex](https://github.com/tkkw-hub/deepseek-codex)
 - **许可证**：MIT（见 [LICENSE](LICENSE)）
@@ -27,6 +27,7 @@
 - 右侧「模型与思考」：可切换 DeepSeek 领队模型/思考强度与 Codex 模型/思考强度；带「GPT-6.3-Astra · 持续思考」快捷按钮。
 - 历史对话导入：Codex 和 DeepSeek 对话都会导出为阅读版 Markdown、完整原始记录和（DeepSeek 历史的）图片资源。
 - 交接默认只读准备：接收方先汇报进展、风险和下一步建议；用户确认后再执行。
+- 消息撤回：你发出的消息可在气泡标题行撤回；尚未开始的排队任务/领队唤醒会一并取消，已开始的 AI 处理不会回滚。
 - `workgroup_send` / `workgroup_inspect` / `workgroup_control` 桥接工具，让普通 DSH 会话也能把任务送进工作组。
 - 中文/英文界面；状态本地持久化；插件重启/领队会话恢复；零依赖测试套件。
 
@@ -146,6 +147,15 @@ D:\dsh-plugins\codex-workgroup
 - **只读交接任务**（`handoff`）完成后会跳过自动审查，改为直接展示摘要与下一步建议。
 - **额度等待**：Codex 返回限时额度错误时，插件会解析恢复时间并保存。自动续跑开启时，到点重新执行完整任务；关闭时任务保持等待，可在任务列表里手动继续。无法解析恢复时间时按约 30 分钟保守回退。
 - **进程中断**：如果 DSH/插件在任务运行中退出，重启后该 `running` 任务会被标记回 `queued` 并重新执行完整任务（不是续接上次被中断的 Codex 线程）。
+
+### 撤回消息
+
+- 你发送的消息（右侧气泡）标题行有「撤回」；点击后会在气泡下方出现二次确认。
+- 撤回后消息内容立即从群聊状态清除，原位保留一条「你撤回了一条消息」标记；已撤回的消息不能恢复。
+- **尚未开始的排队处理会取消**：由这条消息直接创建、仍处于 `queued` / `waiting_quota` 的 `@codex` 任务会自动取消；尚未送达领队的排队唤醒会被跳过。
+- **已经开始的处理不会回滚**：领队如果已经读到消息，仍可能继续回复；由这条消息直接创建且正在运行的 `@codex` 任务会拒绝撤回，请先在任务栏取消任务。已完成/失败/取消的任务、任务日志和结果不会因撤回而删除。
+- 撤回不能保证「AI 遗忘」：领队的会话记忆、Codex 任务记录和日志仍可能保留原内容，工作区里已经产生的改动也不会自动回退。它主要用于避免误发消息继续被执行，以及清理群聊显示。
+- 目前只支持撤回**你自己发送**的消息；AI 消息和系统消息暂不支持撤回/删除。
 
 ### 模型与思考强度
 
@@ -322,7 +332,8 @@ npm test
 - 自动审查、额度等待与自动续跑、自动复查轮次上限；
 - 领队派单血缘、启动重试；
 - 上下文导入后交接给 DeepSeek / Codex 的提示词与任务链路；
-- Codex 模型目录/配置解析、DSH 模型目录与领队/Codex 模型切换校验。
+- Codex 模型目录/配置解析、DSH 模型目录与领队/Codex 模型切换校验；
+- 消息撤回：内容清除与归属校验、排队中的 `@codex` 任务取消、运行中任务拒绝撤回、未送达领队唤醒跳过。
 
 测试不会触碰真实的 Codex 配额或你的历史对话。`tests/fixtures/fake-codex.cs` 是一个可选的 .NET 假 Codex，用于手工端到端验证额度恢复与自动审查。
 

@@ -153,6 +153,20 @@ export function normalizeState(state, defaults) {
     if (!['user', 'deepseek', 'codex', 'system'].includes(message.author)) message.author = 'system'
     if (typeof message.kind !== 'string') message.kind = 'message'
     if (typeof message.text !== 'string') message.text = ''
+    if (message.recalled === true) {
+      message.recalled = true
+      message.recalledAt = Number.isFinite(message.recalledAt) ? message.recalledAt : null
+      message.text = ''
+      const meta = message.meta !== null && typeof message.meta === 'object' ? message.meta : {}
+      message.meta = {
+        ...(typeof meta.via === 'string' ? { via: meta.via } : {}),
+        ...(typeof meta.taskId === 'string' ? { taskId: meta.taskId } : {}),
+        ...(Number.isFinite(meta.recalledAt) ? { recalledAt: meta.recalledAt } : {}),
+      }
+    } else {
+      delete message.recalled
+      delete message.recalledAt
+    }
   }
   state.messages.sort((a, b) => a.seq - b.seq)
   state.nextSeq = Math.max(1, (Number.isFinite(state.nextSeq) ? state.nextSeq : 1), ...state.messages.map(message => message.seq + 1))

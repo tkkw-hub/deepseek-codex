@@ -148,6 +148,12 @@ window.__ModuleLoader__.load({
       'message.duration': '用时 {s} 秒',
       'message.reviewBadge': '审查 #{n}',
       'message.roundBadge': '第 {n} 轮修复',
+      'message.recall': '撤回',
+      'message.recalling': '撤回中…',
+      'message.recallConfirmYes': '确认撤回',
+      'message.recallCancel': '取消',
+      'message.recallHint': '撤回后消息内容会从群聊记录中移除。已经开始的 AI 处理不会回滚；尚未开始的排队任务或唤醒会一并取消。',
+      'message.recalled': '你撤回了一条消息',
       'messages.jumpBottom': '回到底部',
       'rail.toggle': '任务与设置',
       'rail.close': '关闭任务与设置',
@@ -305,6 +311,12 @@ window.__ModuleLoader__.load({
       'message.duration': '{s}s',
       'message.reviewBadge': 'Review #{n}',
       'message.roundBadge': 'Fix round {n}',
+      'message.recall': 'Recall',
+      'message.recalling': 'Recalling…',
+      'message.recallConfirmYes': 'Recall message',
+      'message.recallCancel': 'Cancel',
+      'message.recallHint': 'Recalling removes the message content from the workgroup history. AI work that already started is not rolled back; queued tasks or wakes that have not started are cancelled.',
+      'message.recalled': 'You recalled a message',
       'messages.jumpBottom': 'Back to latest',
       'rail.toggle': 'Tasks & settings',
       'rail.close': 'Close tasks and settings',
@@ -592,13 +604,22 @@ window.__ModuleLoader__.load({
           items.map((item, index) => h('div', { key: `${index}`, className: 'wg-process-line' }, item))))
     }
 
-    function MessageRow({ message, t, expanded, onToggleProcess }) {
+    function MessageRow({
+      message, t, expanded, onToggleProcess,
+      recallConfirm = false, recallBusy = false, onRecallRequest, onRecallCancel, onRecallConfirm,
+    }) {
       const authorLabel = message.author === 'user'
         ? t('author.you')
         : message.author === 'deepseek' ? t('author.deepseek')
           : message.author === 'codex' ? t('author.codex') : t('author.system')
       const processItems = message.meta && Array.isArray(message.meta.process) ? message.meta.process : []
       const processOpen = expanded === true
+
+      if (message.recalled === true) {
+        return h('div', { className: 'wg-recalled-row', role: 'note' },
+          h('span', { className: 'wg-recalled-line' }, t('message.recalled')),
+          h('time', { className: 'wg-recalled-time', title: fullDateTime(message.time) }, formatSystemTime(message.time)))
+      }
 
       if (message.kind !== 'message' || message.author === 'system') {
         const error = message.kind === 'error'
@@ -629,9 +650,27 @@ window.__ModuleLoader__.load({
             fixRound !== null && h('span', { className: 'wg-tag' }, t('message.roundBadge', { n: fixRound })),
             hasDuration && h('span', { className: 'wg-message-meta' },
               t('message.duration', { s: durationSeconds(message.meta.durationMs) })),
-            h('time', { className: 'wg-message-time', title: fullDateTime(message.time) }, formatSystemTime(message.time))),
+            h('time', { className: 'wg-message-time', title: fullDateTime(message.time) }, formatSystemTime(message.time)),
+            isUser && !recallConfirm && h('button', {
+              type: 'button',
+              className: 'wg-recall-trigger',
+              title: t('message.recallHint'),
+              'aria-label': t('message.recall'),
+              onClick: () => onRecallRequest(message.id),
+            }, t('message.recall'))),
           h('div', { className: `wg-bubble${isUser ? ' wg-bubble-user' : ''}${isCodex ? ' wg-bubble-codex' : ''}` },
             h(Markdown, { text: message.text })),
+          isUser && recallConfirm && h('div', { className: 'wg-recall-confirm', role: 'group', 'aria-label': t('message.recall') },
+            h('div', { className: 'wg-recall-confirm-text' }, t('message.recallHint')),
+            h('div', { className: 'wg-recall-confirm-actions' },
+              h('button', {
+                type: 'button', className: 'wg-recall-cancel', disabled: recallBusy,
+                onClick: onRecallCancel,
+              }, t('message.recallCancel')),
+              h('button', {
+                type: 'button', className: 'wg-recall-yes', disabled: recallBusy,
+                onClick: () => onRecallConfirm(message.id),
+              }, recallBusy ? t('message.recalling') : t('message.recallConfirmYes')))),
           h(ProcessBlock, {
             id: `${message.id}-process`, items: processItems, t, open: processOpen,
             onToggle: () => onToggleProcess(message.id),
@@ -782,6 +821,19 @@ window.__ModuleLoader__.load({
       .wg-bubble { max-width:100%; padding:9px 12px; border:1px solid var(--dsw-alias-border-l1); border-radius:4px 12px 12px 12px; background:var(--dsw-alias-bg-layer-1); overflow-wrap:anywhere; }
       .wg-bubble-user { border-color:color-mix(in srgb, var(--dsw-alias-brand-primary) 25%, var(--dsw-alias-border-l1)); border-radius:12px 4px 12px 12px; background:color-mix(in srgb, var(--dsw-alias-brand-primary) 7%, var(--dsw-alias-bg-layer-1)); }
       .wg-bubble-codex { border-left:2px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 55%, var(--dsw-alias-border-l1)); }
+      .wg-recall-trigger { appearance:none; border:0; background:transparent; padding:0 2px; color:var(--dsw-alias-label-secondary); font:inherit; font-size:10.5px; line-height:1.4; cursor:pointer; opacity:.72; }
+      .wg-recall-trigger:hover { color:var(--dsw-alias-state-error-primary); opacity:1; }
+      .wg-recall-confirm { margin-top:6px; width:min(100%, 420px); display:flex; flex-direction:column; gap:7px; padding:8px 10px; border:1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 38%, var(--dsw-alias-border-l1)); border-radius:9px; background:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 7%, var(--dsw-alias-bg-layer-1)); text-align:left; }
+      .wg-recall-confirm-text { color:var(--dsw-alias-label-primary); font-size:11px; line-height:1.55; }
+      .wg-recall-confirm-actions { display:flex; justify-content:flex-end; gap:6px; }
+      .wg-recall-yes, .wg-recall-cancel { min-height:25px; padding:0 9px; border-radius:7px; font:inherit; font-size:11px; cursor:pointer; }
+      .wg-recall-yes { border:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, var(--dsw-alias-border-l2)); background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, var(--dsw-alias-bg-base)); color:var(--dsw-alias-state-error-primary); font-weight:600; }
+      .wg-recall-yes:hover:not(:disabled) { background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 15%, var(--dsw-alias-bg-base)); }
+      .wg-recall-cancel { border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); }
+      .wg-recall-yes:disabled, .wg-recall-cancel:disabled { opacity:.55; cursor:default; }
+      .wg-recalled-row { display:flex; justify-content:center; align-items:center; gap:6px; color:var(--dsw-alias-label-secondary); font-size:11px; }
+      .wg-recalled-line { padding:3px 9px; border:1px dashed var(--dsw-alias-border-l2); border-radius:999px; background:var(--dsw-alias-bg-layer-1); }
+      .wg-recalled-time { color:var(--dsw-alias-label-secondary); font-size:11px; white-space:nowrap; }
       .wg-md { min-width:0; }
       .wg-md-p { margin:0; white-space:pre-wrap; }
       .wg-md-p + .wg-md-p { margin-top:7px; }
@@ -797,7 +849,7 @@ window.__ModuleLoader__.load({
       .wg-process-wrap { margin-top:5px; }
       .wg-process-toggle { display:inline-flex; align-items:center; gap:3px; height:22px; padding:0 4px; border:0; border-radius:6px; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; font:inherit; font-size:11px; }
       .wg-process-toggle:hover { color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-2); }
-      .wg-process-toggle:focus-visible, .wg-text-button:focus-visible, .wg-switch:focus-visible, .wg-send:focus-visible, .wg-example:focus-visible, .wg-mention:focus-visible, .wg-change:focus-visible, .wg-rail-toggle:focus-visible, .wg-jump:focus-visible, .wg-import-tab:focus-visible, .wg-import-go:focus-visible, .wg-import-search:focus-visible, .wg-import-handoff input:focus-visible, .wg-import-retry:focus-visible, .wg-model-select:focus-visible, .wg-model-preset:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; }
+      .wg-process-toggle:focus-visible, .wg-text-button:focus-visible, .wg-switch:focus-visible, .wg-send:focus-visible, .wg-example:focus-visible, .wg-mention:focus-visible, .wg-change:focus-visible, .wg-rail-toggle:focus-visible, .wg-jump:focus-visible, .wg-import-tab:focus-visible, .wg-import-go:focus-visible, .wg-import-search:focus-visible, .wg-import-handoff input:focus-visible, .wg-import-retry:focus-visible, .wg-model-select:focus-visible, .wg-model-preset:focus-visible, .wg-recall-trigger:focus-visible, .wg-recall-yes:focus-visible, .wg-recall-cancel:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; }
       .wg-process { max-height:250px; overflow:auto; margin-top:2px; padding:8px 10px; border:1px solid var(--dsw-alias-border-l1); border-radius:8px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-secondary); font-family:ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size:11px; line-height:1.55; }
       .wg-process-line { white-space:pre-wrap; overflow-wrap:anywhere; }
       .wg-system-row { display:flex; justify-content:center; }
@@ -1423,6 +1475,8 @@ window.__ModuleLoader__.load({
       const [sending, setSending] = useState(false)
       const [actionBusy, setActionBusy] = useState(null)
       const [actionError, setActionError] = useState(null)
+      const [recallTarget, setRecallTarget] = useState(null)
+      const [recallBusy, setRecallBusy] = useState(null)
       const [taskBusy, setTaskBusy] = useState(null)
       const [expanded, setExpanded] = useState({})
       const [stick, setStick] = useState(true)
@@ -1477,6 +1531,20 @@ window.__ModuleLoader__.load({
         const message = result && result.error ? result.error.message : 'unknown error'
         setActionError(t('error.actionFailed', { message }))
         return false
+      }
+
+      const recallMessage = async (messageId) => {
+        if (recallBusy !== null) return
+        setRecallBusy(messageId)
+        setActionError(null)
+        let result
+        try {
+          result = await bridge.rpc('recallMessage', { messageId })
+        } catch (error) {
+          result = { ok: false, error: { message: error instanceof Error ? error.message : String(error) } }
+        }
+        if (applyResult(result)) setRecallTarget(null)
+        setRecallBusy(null)
       }
 
       const send = async () => {
@@ -1661,6 +1729,11 @@ window.__ModuleLoader__.load({
                 t,
                 expanded: expanded[message.id] === true,
                 onToggleProcess: toggleProcess,
+                recallConfirm: recallTarget === message.id,
+                recallBusy: recallBusy === message.id,
+                onRecallRequest: (messageId) => { setRecallTarget(messageId); setActionError(null) },
+                onRecallCancel: () => setRecallTarget(null),
+                onRecallConfirm: (messageId) => { void recallMessage(messageId) },
               })),
               deepseekWorking && h('div', { className: 'wg-typing', role: 'status', 'aria-live': 'polite' },
                 h('span', { className: 'wg-typing-dots', 'aria-hidden': true }, h('span'), h('span'), h('span')),

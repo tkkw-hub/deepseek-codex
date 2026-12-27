@@ -41,7 +41,7 @@ npm test
 node tests/run-tests.mjs
 ```
 
-当前测试覆盖 17 个场景（见 `run-tests.mjs`），全部是离线、零依赖的：
+当前测试覆盖 20 个场景（见 `run-tests.mjs`），全部是离线、零依赖的：
 
 - `quota.js` 的额度文本解析与恢复时间；
 - 桥接工具准入规则；
@@ -52,7 +52,8 @@ node tests/run-tests.mjs
 - worker 启动瞬时失败后的重试；
 - 上下文导入（only import / handoff 到 DeepSeek / handoff 到 Codex）；
 - Codex 配置/模型目录解析、`persistent` 校验与只读降级；
-- DSH 模型目录与领队/Codex 切换校验。
+- DSH 模型目录与领队/Codex 切换校验；
+- 消息撤回：正文/元数据清除、归属校验、排队中的 `@codex` 任务取消、运行中任务拒绝、未送达领队唤醒跳过。
 
 测试使用临时目录、假 Codex 进程和假 LLM，不需要也不应连接真实 Codex 账号或读取真实历史。修改状态机、模型、导入或额度逻辑时，请在 `tests/run-tests.mjs` 中添加对应测试。
 
@@ -156,14 +157,14 @@ Get-Content "$env:USERPROFILE\.dsh\codex-workgroup\logs\plugin.log" -Tail 80
 
 1. 运行 `npm test`，确认全部通过。
 2. 手工在 DSH 中验证：插件加载、侧栏出现、领队可用、Codex 任务/审查、模型切换，以及你改动的具体功能。
-3. 更新 `package.json` 版本号（当前 `0.1.0`）、`CHANGELOG.md`；如果支持新的 DSH 版本范围，更新 `engines.dsh`。
+3. 更新 `package.json` 版本号（当前 `0.2.0`）、`CHANGELOG.md`；如果支持新的 DSH 版本范围，更新 `engines.dsh`。
 4. 检查 `package.json` 的 `files` 是否包含所有运行时/文档资源（`host`、`docs`、`LICENSE` 等），并确认 `exports` 的 `./locale/*.json` 与 `./icon` 仍有效。
 5. 发布前安全检查：
    - 没有把个人工作目录写入 `cordis.patch.yml`；
    - 没有 `.workgroup/`、`state.json`、`logs/`、真实对话、Token、Cookie 或本机路径；
    - 没有把测试用临时数据或构建产物提交；
    - `LICENSE` 年份/署名符合你的意愿。
-6. 创建 git tag（如 `v0.1.0`）和 GitHub Release；Release 说明可以直接引用 CHANGELOG。
+6. 创建 git tag（如 `v0.2.0`）和 GitHub Release；Release 说明可以直接引用 CHANGELOG。
 
 当前仓库不包含 CI workflow；如果希望每次 push 自动跑测试，可在 `.github/workflows/` 中添加一个 Node 24 的工作流执行 `node tests/run-tests.mjs`。Windows 工作流与本地验证环境一致；Linux runner 尚未验证。
 

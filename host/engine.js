@@ -425,6 +425,16 @@ export class WorkgroupEngine {
     return this.state.tasks.find(task => task.id === id)
   }
 
+  findMessage(id) {
+    return this.state.messages.find(message => message.id === id)
+  }
+
+  isMessageRecalled(messageId) {
+    if (typeof messageId !== 'string' || messageId === '') return false
+    const message = this.findMessage(messageId)
+    return message === undefined || message.recalled === true
+  }
+
   updateWorkerAgentToolsChecks() {
     if (this.workerAgent === null) return
     try {
@@ -703,11 +713,13 @@ export class WorkgroupEngine {
     this.persistNow()
   }
 
-  enqueueWorkerWake(prompt) {
+  enqueueWorkerWake(prompt, sourceMessageId = null) {
     if (this.disposed) return
     const task = async () => {
+      if (this.isMessageRecalled(sourceMessageId)) return
       const agent = await this.ensureWorker()
       if (this.disposed) return
+      if (this.isMessageRecalled(sourceMessageId)) return
       await agent.followup({
         id: randomUUID(),
         role: 'user',
@@ -755,6 +767,7 @@ export class WorkgroupEngine {
         round: 0,
         rootTaskId: null,
       })
+      userMessage.meta.taskId = task.id
       this.addSystemStatus(`已直接交给 Codex：任务 #${task.id.replace(/^task-/, '')}「${task.title}」`, task.id)
       this.persistNow()
       this.schedulePump()
@@ -769,7 +782,7 @@ export class WorkgroupEngine {
       bothMentioned: codexMentioned && leadMentioned,
       contexts: this.state.contexts,
     })
-    this.enqueueWorkerWake(prompt)
+    this.enqueueWorkerWake(prompt, userMessage.id)
     this.diag(`user message received (${userMessage.id})${codexMentioned && leadMentioned ? ' both-mentions' : ''}`)
     this.persistNow()
     return this.publicState()
@@ -1266,6 +1279,41 @@ export class WorkgroupEngine {
     if (target === 'lead' || target === 'deepseek') return this.setLeadModel(args)
     if (target === 'codex') return this.setCodexModel(args)
     throw new WorkgroupError('workgroup/model-target', '未知的模型切换目标')
+  }
+
+  recallMessage(messageId) {
+    const id = typeof messageId === 'string' ? messageId.trim() : ''
+    if (id === '') throw new WorkgroupError('workgroup/invalid-message', '缺少消息 ID')
+    const message = this.findMessage(id)
+    if (message === undefined) throw new WorkgroupError('workgroup/not-found', '找不到这条消息')
+    if (message.author !== 'user') throw new WorkgroupError('workgroup/not-own', '只能撤回自己发送的消息')
+    if (message.recalled === true) return this.publicState()
+    const taskId = message.meta && typeof message.meta.taskId === 'string' ? message.meta.taskId : null
+    if (taskId !== null) {
+      const task = this.findTask(taskId)
+      if (task !== undefined) {
+        if (task.status === 'running' || task.cancelRequested === true) {
+          throw new WorkgroupError('workgroup/task-running', 'Codex 已开始执行这条消息对应的任务，无法撤回。请先在任务栏取消任务，再撤回消息。')
+        }
+        if (task.status === 'queued' || task.status === 'waiting_quota') {
+          this.cancelTask(task.id)
+        }
+      }
+    }
+    const now = nowMs()
+    const via = message.meta && typeof message.meta.via === 'string' ? message.meta.via : null
+    message.recalled = true
+    message.recalledAt = now
+    message.text = ''
+    message.meta = {
+      ...(via === null ? {} : { via }),
+      ...(taskId === null ? {} : { taskId }),
+      recalledAt: now,
+    }
+    this.bump()
+    this.persistNow()
+    this.diag(`message recalled: ${id}${taskId === null ? '' : ` (task ${taskId})`}`)
+    return this.publicState()
   }
 
   cancelTask(taskId) {
@@ -1810,6 +1858,8 @@ export class WorkgroupEngine {
         return this.publicState()
       case 'send':
         return this.sendUserMessage(args.text, 'window')
+      case 'recallMessage':
+        return this.recallMessage(args.messageId)
       case 'setWorkspace':
         return this.setWorkspace(args.workspace)
       case 'setSettings':

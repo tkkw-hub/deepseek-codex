@@ -59,7 +59,7 @@ flowchart LR
 
 | 文件 | 职责 |
 | --- | --- |
-| `index.js` | 插件入口；注册 10 个 RPC 路由；向符合条件的 Agent 附加桥接工具；监听 `agent/created`、`agent/disposed` 并周期扫描；启动/释放 engine |
+| `index.js` | 插件入口；注册 11 个 RPC 路由；向符合条件的 Agent 附加桥接工具；监听 `agent/created`、`agent/disposed` 并周期扫描；启动/释放 engine |
 | `client.js` | React（通过 DSH 的 `react` 运行时）界面：侧栏布局、消息 markdown、过程展开、任务操作、模型卡片、导入卡片、设置、中英文词条和样式 |
 | `host/engine.js` | 核心状态机：房间消息、领队会话、Codex 队列、自动审查、额度、模型切换、上下文导入、RPC 分发、状态读写 |
 | `host/codex.js` | 定位 Codex CLI；`codex exec --json` 参数和进程管理；解析 JSONL 进度、最终文本、错误和额度；超时/中止/进程树清理 |
@@ -130,6 +130,17 @@ sequenceDiagram
 - 同时点名两者：交给领队判断，提示明确说明“系统没有直接派给 Codex”，由领队决定自己做、拆分或派单。
 - 消息中的 `[WG_INTERNAL kind=...]` 是由系统附加在领队消息末尾的内部标记，解析时取最后一个，用户输入无法覆盖。
 
+### 消息撤回
+
+- `recallMessage({ messageId })` 只接受 `author: "user"` 的消息；其他作者返回 `workgroup/not-own`。
+- 撤回时清空 `text` 和敏感 `meta`，设置 `recalled: true` / `recalledAt`，并在 `messages` 中原位保留一条标记（UI 显示「你撤回了一条消息」）；状态规范化也会对已撤回消息执行同样的清理。
+- 直接 `@codex` 的用户消息在创建任务后会记录 `meta.taskId`：
+  - 任务处于 `queued` / `waiting_quota` 时，撤回会调用 `cancelTask` 自动取消；
+  - 任务处于 `running` 或已请求取消时，撤回被拒绝，并提示先在任务栏取消任务；
+  - 任务已完成/失败/取消时只移除消息内容，任务记录、结果与日志保留。
+- 领队路由的用户消息在 `enqueueWorkerWake(prompt, sourceMessageId)` 时携带消息 ID；排队中的唤醒会在 `ensureWorker` 前后检查 `isMessageRecalled`，若消息已撤回则跳过投递。已经调用 `agent.followup` 送达领队的消息无法收回。
+- 撤回不改变领队 Session 记忆、Codex 任务内容/日志或工作区中已经产生的改动；这是显示层与排队层的撤回，不是语义回滚。
+
 ### 队列与状态
 
 - 一个 Codex 串行队列；任务状态：`queued`、`running`、`waiting_quota`、`done`、`failed`、`cancelled`。
@@ -172,6 +183,7 @@ nextTaskNumber     下一个任务编号
 
 - 状态目录：`$DSH_HOME/codex-workgroup`（未设置时为 `~/.dsh/codex-workgroup`）；可用插件 `config.stateDir` 覆盖。
 - 写盘采用同目录临时文件 + rename；遇到文件被短暂锁定时回退到直接写入。
+- 撤回的消息保留 `recalled: true`、`recalledAt` 和最少元数据（`via` / `taskId`），正文与其余元数据会清空；`normalizeState` 会再次执行同样的清洗。
 - 裁剪只影响状态中的消息/任务/上下文元数据，不删除工作区里的 `.workgroup/contexts/` 文件，也不删除 DSH/Codex 的原始会话。
 - `normalizeState` 为旧状态补全字段、修正类型和排序；升级状态结构时应递增 `STATE_VERSION` 并保持向后兼容。
 
@@ -254,6 +266,7 @@ nextTaskNumber     下一个任务编号
 | --- | --- | --- |
 | `state` | `{}` | 返回 `publicState()`：房间、设置、成员、额度、消息、任务、上下文、模型与运行时标记 |
 | `send` | `{ text }` | 发送用户消息；触发领队唤醒或 `@codex` 直接派单 |
+| `recallMessage` | `{ messageId }` | 撤回自己发送的消息；清除正文并保留标记；按规则取消排队任务/唤醒 |
 | `setWorkspace` | `{ workspace }` | 切换工作目录（无活动任务时） |
 | `setSettings` | `{ autoReview?, autoResume?, codexSandbox? }` | 修改协作设置 |
 | `cancelTask` | `{ taskId }` | 取消运行中任务或正在等待的任务 |

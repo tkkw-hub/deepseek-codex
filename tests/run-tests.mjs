@@ -756,4 +756,80 @@ OK('Codex model switching via engine and validation')
 }
 OK('Lead model switching via engine')
 
+{
+  const { engine, dir } = makeEngine()
+  try {
+    const secret = '这是一条误发的秘密内容-12345'
+    const message = engine.addMessage({ author: 'user', kind: 'message', text: secret, meta: { via: 'window' } })
+    const state = await engine.handleRpc('recallMessage', { messageId: message.id })
+    const recalled = state.messages.find(item => item.id === message.id)
+    assert.equal(recalled.recalled, true)
+    assert.equal(recalled.text, '')
+    assert.equal(recalled.meta.via, 'window')
+    assert.equal(JSON.stringify(engine.state).includes(secret), false)
+    const again = engine.recallMessage(message.id)
+    assert.equal(again.messages.find(item => item.id === message.id).recalled, true)
+
+    const aiMessage = engine.addMessage({ author: 'deepseek', kind: 'message', text: 'AI 回复' })
+    assert.throws(() => engine.recallMessage(aiMessage.id), /只能撤回自己发送的消息/)
+    assert.throws(() => engine.recallMessage('m-missing'), /找不到这条消息/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('message recall clears content and only allows own messages')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    engine.sendUserMessage('@codex 修复 README 中的拼写错误')
+    const first = engine.state.messages.filter(message => message.author === 'user').at(-1)
+    assert.ok(first.meta.taskId)
+    const firstTask = engine.findTask(first.meta.taskId)
+    assert.equal(firstTask.status, 'queued')
+    engine.recallMessage(first.id)
+    assert.equal(firstTask.status, 'cancelled')
+    assert.equal(first.recalled, true)
+    assert.equal(first.text, '')
+
+    engine.sendUserMessage('@codex 再修一个地方')
+    const second = engine.state.messages.filter(message => message.author === 'user').at(-1)
+    const secondTask = engine.findTask(second.meta.taskId)
+    secondTask.status = 'running'
+    assert.throws(() => engine.recallMessage(second.id), /无法撤回/)
+    assert.equal(second.recalled, undefined)
+    assert.equal(second.text, '@codex 再修一个地方')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('recalling a queued @codex message cancels its task; a running task blocks recall')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    const delivered = []
+    engine.ensureWorker = async () => ({
+      followup: async (payload) => { delivered.push(payload) },
+    })
+    const enqueue = WorkgroupEngine.prototype.enqueueWorkerWake
+    assert.equal(typeof enqueue, 'function')
+
+    const cancelled = engine.addMessage({ author: 'user', kind: 'message', text: '排队中但即将撤回', meta: { via: 'test' } })
+    enqueue.call(engine, 'WAKE CANCELLED', cancelled.id)
+    engine.recallMessage(cancelled.id)
+    await engine.workerQueue
+    assert.equal(delivered.length, 0)
+
+    const normal = engine.addMessage({ author: 'user', kind: 'message', text: '正常消息', meta: { via: 'test' } })
+    enqueue.call(engine, 'WAKE NORMAL', normal.id)
+    await engine.workerQueue
+    assert.equal(delivered.length, 1)
+    assert.equal(delivered[0].content[0].text, 'WAKE NORMAL')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('pending lead wake is skipped when its message is recalled')
+
 console.log('all workgroup tests passed')

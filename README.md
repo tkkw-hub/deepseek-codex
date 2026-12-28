@@ -4,7 +4,7 @@
 
 > **English overview:** Codex Workgroup is an unofficial DeepSeek Harness plugin that puts a DeepSeek lead, the local OpenAI Codex CLI worker, and Gemini (Google AI Studio API) in one sidebar room. It provides lead triage, a serial Codex queue, automatic review, quota-aware resume, three-model division of labor, Gemini multimodal/long-context analysis, drag-and-drop attachments, read-only historical-conversation handoff to both non-source AIs, and per-AI model switching (including GPT-6.3-Astra `persistent`).
 
-- **当前版本**：`0.3.1`（早期公开版本，行为与接口可能随 DSH 更新调整）
+- **当前版本**：`0.4.0`（早期公开版本，行为与接口可能随 DSH 更新调整）
 - **验证环境**：Windows 11、DSH `0.3.0-rc.2`、Codex Desktop 26.x
 - **GitHub 仓库**：[tkkw-hub/deepseek-codex](https://github.com/tkkw-hub/deepseek-codex)
 - **许可证**：MIT（见 [LICENSE](LICENSE)）
@@ -16,6 +16,7 @@
 - **Codex 做重活**：多文件修改、需要真实运行验证的修复、长链路编码任务交给本机 Codex；它在本地工作区里运行，能看到真实文件和测试结果。
 - **Gemini 补多模态和长上下文**：图片、视频、音频、PDF、超长文档、跨材料研究和独立第二意见交给 Gemini；它直接调用 Google AI Studio 的 Gemini API，不占用 Codex 的限时额度。
 - **自动闭环**：Codex 完成后，结果自动贴回群聊并唤醒领队审查；领队可以核对文件、运行测试、派修复任务或接手小任务。
+- **持续工作模式**：Codex 保持 **Max** 思考强度；DeepSeek 领队负责判断下一步并自动派发下一段任务，把一个大目标拆成多段可验收的 Max 任务连续推进，默认至少 1.5 小时、单次上限 4 小时（额度不足除外），达到类似 persistent 的长跑效果。
 - **可交接上下文**：可以把原有 Codex 或 DeepSeek 对话导出到工作区；开启交接时，会**同时激活除上下文所属方之外的另外两个 AI** 只读阅读并给出结论。
 - **附件进入群聊**：可以把文件、图片、视频直接拖进输入框；Gemini 直接分析媒体，DeepSeek/Codex 可按工作区路径读取。
 - **模型可控**：DeepSeek 领队、Codex、Gemini 可以分别切换模型；Codex 支持 GPT-6.3-Astra 的「持续思考」（`persistent`）模式。
@@ -32,6 +33,7 @@
 - 拖拽/粘贴附件：输入框支持文件、图片、视频，带缩略图/视频预览和移除；附件显示在群聊消息中，可点击查看/下载；文件保存在工作区 `.workgroup/uploads/`。
 - 历史对话导入：Codex 和 DeepSeek 对话都会导出为阅读版 Markdown、完整原始记录和（DeepSeek 历史的）图片资源。
 - 交接默认只读准备：另外两个 AI 同时阅读；DeepSeek 领队主导接手，Gemini 提供独立第二意见，Codex 在适用时执行只读交接任务；用户确认后再执行。
+- DeepSeek 持续工作模式：自动审查时领队基于根任务总目标、已运行时间和剩余预算决定下一步；目标未完成且额度正常时自动继续派单，不再被默认 2 轮自动复查限制卡住。
 - 消息撤回：你发出的消息可在气泡标题行撤回；尚未开始的排队任务/领队唤醒会一并取消，已开始的 AI 处理不会回滚。
 - `workgroup_send` / `workgroup_inspect` / `workgroup_control` 桥接工具，让普通 DSH 会话也能把任务送进工作组。
 - 中文/英文界面；状态本地持久化；插件重启/领队会话恢复；零依赖测试套件。
@@ -187,6 +189,14 @@ D:\dsh-plugins\codex-workgroup
   - 选中 `persistent`（持续思考）时，普通任务上限放宽到约 **24 小时**，并关闭无输出看门狗；只读交接任务仍自动降为 `high` 并使用普通上限。
   - 超时/卡住被终止时，**不会静默失败**：错误信息会说明已完成的文件改动仍保留；系统会（`autoReview` 开启且非交接任务）自动唤醒 DeepSeek 领队检查工作区、向用户说明原因，并把剩余工作拆成更小的 Codex 任务，而不是原样重跑整个大任务。
   - 可在任务列表点「重试」重新排队；超时设置可在可信会话中用 `workgroup_control` 的 `set_settings` 调整（`codexTimeoutMs` / `codexIdleTimeoutMs`，1 分钟–24 小时，`0` 可关闭无输出看门狗；下一任务生效）。
+- **持续工作模式（DeepSeek 调度，Codex 保持 Max）**：
+  - 默认开启（`continuousMode: true`）；需要「自动审查」开启才会自动推进。
+  - 一轮任务完成后，领队会看到：根任务（总目标）的完整说明、本次连续任务已运行时间、最低目标与单次上限、当前第几轮跟进、以及 Codex 当前思考强度。
+  - 若总目标未完成、额度正常且没有无法继续的阻塞：领队**不应停下来等用户确认**，也不应因为这一轮通过就收尾；它需要判断并派发下一项具体、可验收的 Codex 子任务，直到总目标完成。
+  - 时间预算默认**最低 1.5 小时、单次上限 4 小时**；最低目标之前只要还有实质工作就继续推进；达到最低目标后若仍有明确剩余工作可继续到 4 小时；总目标提前完成、额度不足、用户取消或领队判断受阻时可提前收尾，不强制空转凑时长。
+  - 持续模式不走 `persistent`：Codex 保持当前 **Max** 强度（也支持你手动切到其他强度）；持续效果由「DeepSeek 判断下一步 + 多段 Max 任务」实现。
+  - 持续链以根任务 `rootTaskId` 为线索；默认不受 `maxAutoReviewRounds`（2 轮）限制，改用时间预算 + 20 轮安全上限；超过 4 小时或 20 轮后，领队会被要求收尾并汇报。
+  - 配置：`set_settings` 的 `continuousMode`、`continuousMinMs`、`continuousMaxMs`（10 分钟–24 小时，且上限不能小于最低目标）；界面「协作设置」里也有「持续工作模式」开关。关闭 `autoReview` 时不会自动推进。
 - **进程中断**：如果 DSH/插件在任务运行中退出，重启后该 `running` 任务会被标记回 `queued` 并重新执行完整任务（不是续接上次被中断的 Codex 线程）。
 
 ### 撤回消息
@@ -215,6 +225,8 @@ D:\dsh-plugins\codex-workgroup
 - 普通任务默认上限 **4 小时**；选中 `persistent` 时放宽到 **约 24 小时**（24 小时 + 5 分钟余量），并关闭 30 分钟无输出看门狗，会持续运行并消耗更多额度。
 - **只读交接任务**遇到 `persistent` / `ultra` 会自动降为 `high`，避免只读阅读长时间空跑。
 - 持续思考任务依赖 DSH 持续运行；DSH 重启、机器休眠或进程中断会打断当前 Codex 任务。
+
+**Max + DeepSeek 持续工作模式**：如果你希望 Codex 保持 `max`（最大）而不是切到 `persistent`，保持默认开启的「持续工作模式」即可：Codex 每段仍以 Max 运行，由 DeepSeek 领队在每个子任务完成后判断下一步并自动派发下一段，默认至少推进 1.5 小时、单次上限 4 小时（额度不足除外）。该模式在「协作设置」中可开关。
 
 **切换规则**：
 
@@ -289,7 +301,7 @@ D:\dsh-plugins\codex-workgroup
 | action | 主要参数 | 作用 |
 | --- | --- | --- |
 | `set_codex_executable` | `codexExecutable` | 指定/清空 Codex CLI 路径 |
-| `set_settings` | `autoReview?`, `autoResume?`, `codexSandbox?`, `codexTimeoutMs?`, `codexIdleTimeoutMs?` | 修改协作设置与 Codex 任务超时/无输出看门狗（下一任务生效） |
+| `set_settings` | `autoReview?`, `autoResume?`, `codexSandbox?`, `codexTimeoutMs?`, `codexIdleTimeoutMs?`, `continuousMode?`, `continuousMinMs?`, `continuousMaxMs?` | 修改协作设置、任务超时与持续工作模式 |
 | `set_workspace` | `workspace` | 更换工作目录（无活动任务时） |
 | `cancel_task` / `retry_task` | `taskId` | 取消/重试任务 |
 | `clear_quota` | — | 清除额度限制状态；自动续跑开启时排队任务会重新开始 |
@@ -305,6 +317,7 @@ D:\dsh-plugins\codex-workgroup
 - **Codex 权限**：以 `--ask-for-approval never` 运行，权限由 `--sandbox` 决定。默认 `workspace-write`；`read-only` 更保守；`danger-full-access` 可读写工作区之外的文件，风险明显更高。不要在不信任的任务上使用高权限沙箱。
 - **长任务与超时**：普通任务最长 4 小时；连续 30 分钟无输出会被终止（任何输出会重置计时）；`persistent` 放宽到约 24 小时并关闭无输出看门狗。长任务会长时间占用串行 Codex 队列，请及时取消不需要的任务。超时后系统会保留工作区改动并通知领队拆分剩余工作。
 - **持续思考**：`persistent` 把普通任务超时上限放宽到约 24 小时，会消耗更多额度并长时间占用 Codex 队列；与 `danger-full-access` 组合时请特别谨慎。
+- **持续工作模式**：默认自动连续调度最多 4 小时（最低目标 1.5 小时），会连续消耗 Codex 额度并长时间占用串行队列；不需要长跑时可在「协作设置」关闭，或随时取消当前任务停止。
 - **DeepSeek 领队**：独立 DSH Session，继承当前 profile 的权限，工具被限制在白名单内（文件读写、patch、pwsh、搜索、联网、Skill 等），不能发 QQ 消息、不能使用 Agent Teams/Workflow/Subagent/计划任务/插件管理；它可以把任务派给 Codex。工具白名单不是沙箱，领队仍可执行工作区内的命令。
 - **只读交接**：Codex 交接任务有真实 `read-only` 沙箱；DeepSeek 领队的只读准备由提示词约束。两种方式都应视为“降低误操作风险”，而非硬隔离保证。
 - **历史对话**：导入会把 Codex/DSH 历史复制到工作区。这些文件可能包含密钥、私人信息、工具输出或系统提示。不要提交 `.workgroup/contexts/`；不要把不信任的对话交给 AI 自动读取，且导入内容可能包含提示词注入，AI 被要求将其视为资料而非新指令，但这不能完全消除风险。
@@ -385,10 +398,11 @@ npm test
 - 三模型路由、Gemini 直连/附件/领队咨询、导入上下文同时激活另外两个 AI（DeepSeek/Codex + Gemini）；
 - 拖拽附件的分类/暂存/路径安全、消息附件元数据、密钥写入 DSH 凭据且不回显；
 - Codex 长任务活动续命（无输出看门狗）、硬上限、旧 30 分钟默认值迁移、超时设置校验与超时后的领队恢复提示；
+- DeepSeek 持续工作模式：持续审查提示携带根任务目标/1.5 小时最低目标/Max 指引；持续模式绕过 2 轮上限继续派单直到 4 小时预算；持续设置校验与 v3→v4 状态补全；
 - Codex 模型目录/配置解析、DSH 模型目录与领队/Codex 模型切换校验；
 - 消息撤回：内容清除与归属校验、排队中的 `@codex` 任务取消、运行中任务拒绝撤回、未送达领队唤醒跳过。
 
-测试不会触碰真实的 Codex 配额、Gemini API 或你的历史对话（Gemini 调用在测试中被 fake 替换）。`tests/fixtures/fake-codex.cs` 是一个可选的 .NET 假 Codex，用于手工端到端验证额度恢复与自动审查。当前测试覆盖 30 个场景。
+测试不会触碰真实的 Codex 配额、Gemini API 或你的历史对话（Gemini 调用在测试中被 fake 替换）。`tests/fixtures/fake-codex.cs` 是一个可选的 .NET 假 Codex，用于手工端到端验证额度恢复与自动审查。当前测试覆盖 32 个场景。
 
 本地安装、调试日志、插件重载和发布清单见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
 
@@ -427,6 +441,9 @@ DeepSeek 领队的切换从下一轮对话生效；Codex 的切换从之后的 C
 **Codex 任务多久会超时？**
 普通任务默认单次上限 4 小时，连续 30 分钟无输出才会被判定卡住；`persistent` 约 24 小时且不启用无输出看门狗。可在 `workgroup_control` 的 `set_settings` 里调整 `codexTimeoutMs` / `codexIdleTimeoutMs`（1 分钟–24 小时；无输出超时设为 `0` 可关闭）。超时后不会静默丢失：已完成的文件保留，领队会收到通知并帮你拆分剩余工作。此前 0.3.0 默认 30 分钟的设置会自动迁移到 4 小时。
 
+**「持续工作模式」和 `persistent` 有什么区别？**
+`persistent` 是单个 Codex 进程以“持续思考”强度运行，最长约 24 小时；持续工作模式让 Codex 保持 **Max** 强度，由 DeepSeek 领队在每个子任务完成后判断下一步、自动派发下一段 Max 任务，默认至少推进 1.5 小时、单次上限 4 小时（目标提前完成、额度不足或受阻时可提前收尾）。它依赖自动审查开启；关闭「协作设置 → 持续工作模式」即可恢复普通 2 轮自动复查上限。需要单进程长时间思考时可手动切 `persistent`，两种方式不冲突。
+
 **导入里找不到某条旧对话？**
 Codex 只列出本机仍有 rollout 的线程，并且过滤 Guardian、内部子代理、工作组任务和测试探针；rollout 已清理的线程无法导入。DeepSeek 只列出用户根会话，排除 QQ、子代理、侧边会话、临时自测和工作组隐藏领队会话。
 
@@ -442,7 +459,8 @@ Codex 只列出本机仍有 rollout 的线程，并且过滤 Guardian、内部�
 - Gemini 为直接 API 分析成员，不提供工作区读写/命令执行；不能替代 Codex 执行重编码任务。自动审查仍只覆盖 Codex 任务。
 - Gemini 内联媒体总大小约 18 MiB、请求体约 20 MiB（单文件上传上限 200 MiB但超大媒体无法直接传给 Gemini）。
 - Gemini 前沿模型（`gemini-4-*`）依赖付费 API Key/AI Pro API credits；免费层级通常只支持部分 Flash 模型。历史对话导入来源仍仅 Codex/DeepSeek。
-- 自动审查最多 2 轮（可通过状态配置 `maxAutoReviewRounds` 调整，但 UI 暂未暴露）。
+- 普通自动审查默认最多 2 轮（`maxAutoReviewRounds`，UI 暂未暴露）；持续工作模式绕过该 2 轮上限，改由 1.5 小时最低目标 / 4 小时单次上限 + 20 轮安全上限控制。
+- 持续工作模式默认开启且依赖 DeepSeek 自动审查；若关闭自动审查或关掉持续模式，则不会自动推进。1.5 小时是最低目标，不是强制空转：目标完成、额度不足或受阻时可提前收尾；极端情况下（领队误判、网络/额度问题）仍可能提前结束或超过 90 分钟未完成，需要你介入。
 - Codex 额度恢复时间来自 CLI 文本解析，不是官方额度接口，可能与实际窗口有偏差。
 - 额度重试/进程中断会重新运行完整任务（新的 Codex 线程），不会续接被中断的半成品线程。
 - 历史对话导入不会把原对话续接成同一个 Codex 线程；它通过导出文件让其余 AI 接手，因此会产生新线程。Gemini 收到的是阅读版文本，不读取工作区文件路径。

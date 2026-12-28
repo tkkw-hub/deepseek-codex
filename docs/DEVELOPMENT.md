@@ -41,7 +41,7 @@ npm test
 node tests/run-tests.mjs
 ```
 
-当前测试覆盖 30 个场景（见 `run-tests.mjs`），全部是离线、零依赖的：
+当前测试覆盖 32 个场景（见 `run-tests.mjs`），全部是离线、零依赖的：
 
 - `quota.js` 的额度文本解析与恢复时间；
 - 桥接工具准入规则；
@@ -56,6 +56,7 @@ node tests/run-tests.mjs
 - 消息撤回：正文/元数据清除、归属校验、排队中的 `@codex` 任务取消、运行中任务拒绝、未送达领队唤醒跳过、撤回抑制 Gemini 直接回复；
 - 三模型路由、Gemini 直接/领队咨询、附件上传与暂存、路径安全、Gemini 凭据写入不回显、Gemini 模型切换。
 - Codex 长任务超时：活动输出持续续命（不触发无输出看门狗）、静默/卡住时按 `idle` 终止、持续活动仍受 `hard` 上限约束；v2→v3 超时默认值迁移；超时设置校验；超时后唤醒领队并给出部分成果恢复指引。
+- DeepSeek 持续工作模式：持续审查提示包含根任务总目标、1.5 小时最低目标、Max 指引与继续派单要求；持续模式可在 `maxAutoReviewRounds=2` 之外继续派单（第 3 轮）直到 4 小时预算；超时预算/普通模式 2 轮上限分别拒绝派单；v3→v4 状态补全与持续设置校验。
 
 测试使用临时目录、假 Codex 进程、假 LLM 和假 Gemini 请求（`engine.geminiRequest`），不需要也不应连接真实 Codex/Gemini API 或读取真实历史。修改状态机、模型、导入、附件或额度逻辑时，请在 `tests/run-tests.mjs` 中添加对应测试。`client.js` 的拖拽/预览/模型卡片表单没有 DOM 测试框架；改动后需要在真实 DSH 页面做手工 E2E。
 
@@ -120,6 +121,7 @@ Get-Content "$env:USERPROFILE\.dsh\codex-workgroup\logs\plugin.log" -Tail 80
 8. 测试上下文双激活时，准备短 Codex/DeepSeek 历史并导入：Codex 来源应同时出现 DeepSeek 领队和 Gemini 的只读阅读结果，DeepSeek 来源应同时出现 Codex 只读交接任务和 Gemini 的独立阅读结果。
 9. 测试拖拽附件时，验证图片缩略图/视频播放/文件卡片、点击打开、撤回后附件引用消失，以及 `.workgroup/uploads/` 中文件仍在（当前不自动清理）。
 10. 验证长任务超时：在测试房间用 `workgroup_control` 的 `set_settings` 临时把 `codexTimeoutMs` / `codexIdleTimeoutMs` 调小（如 2 分钟 / 1 分钟），分别模拟持续输出与静默任务；确认持续输出能活过无输出窗口、静默任务以“无输出”终止、超时后领队收到恢复提示；验证完恢复默认（4 小时 / 30 分钟）。
+11. 验证持续工作模式：保持 Codex 为 `gpt-6.3-astra · max`，在「协作设置」确认持续模式开启；派一个需要多段完成的中等任务，确认首段完成后领队审查提示包含根任务目标/1.5 小时最低目标/Max 指引，并在目标未完成时自动派下一段（不受 2 轮限制）；可临时把 `continuousMinMs`/`continuousMaxMs` 调小（如 15/25 分钟）加速验证；验证完恢复 90 分钟/4 小时。
 
 ### Gemini 调试
 
@@ -170,14 +172,14 @@ Get-Content "$env:USERPROFILE\.dsh\codex-workgroup\logs\plugin.log" -Tail 80
 
 1. 运行 `npm test`，确认全部通过。
 2. 手工在 DSH 中验证：插件加载、侧栏出现、领队可用、Codex 任务/审查、模型切换，以及你改动的具体功能。
-3. 更新 `package.json` 版本号（当前 `0.3.1`）、`CHANGELOG.md`；如果支持新的 DSH 版本范围，更新 `engines.dsh`。
+3. 更新 `package.json` 版本号（当前 `0.4.0`）、`CHANGELOG.md`；如果支持新的 DSH 版本范围，更新 `engines.dsh`。
 4. 检查 `package.json` 的 `files` 是否包含所有运行时/文档资源（`host`、`docs`、`LICENSE` 等），并确认 `exports` 的 `./locale/*.json` 与 `./icon` 仍有效。
 5. 发布前安全检查：
    - 没有把个人工作目录写入 `cordis.patch.yml`；
    - 没有 `.workgroup/`、`state.json`、`logs/`、真实对话、Token、Cookie 或本机路径；
    - 没有把测试用临时数据或构建产物提交；
    - `LICENSE` 年份/署名符合你的意愿。
-6. 创建 git tag（如 `v0.3.1`）和 GitHub Release；Release 说明可以直接引用 CHANGELOG。
+6. 创建 git tag（如 `v0.4.0`）和 GitHub Release；Release 说明可以直接引用 CHANGELOG。
 
 当前仓库不包含 CI workflow；如果希望每次 push 自动跑测试，可在 `.github/workflows/` 中添加一个 Node 24 的工作流执行 `node tests/run-tests.mjs`。Windows 工作流与本地验证环境一致；Linux runner 尚未验证。
 

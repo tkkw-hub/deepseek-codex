@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
 
 import { createAskGeminiTool, createDispatchTool } from './tools.js'
 import {
-  MAX_CODEX_TIMEOUT_MS, MIN_CODEX_TIMEOUT_MS,
+  MAX_CODEX_TIMEOUT_MS, MAX_CONTINUOUS_MS, MIN_CODEX_TIMEOUT_MS, MIN_CONTINUOUS_MS,
   createDefaultState, loadState, saveState, trimState, resolveStateDir,
 } from './state.js'
 import { formatCodexDuration, runCodex, resolveCodexExecutable } from './codex.js'
@@ -36,6 +36,7 @@ const LEAD_ALLOWED_TOOLS = [
 ]
 const ACTIVE_TASK_STATUSES = new Set(['queued', 'running', 'waiting_quota'])
 const RESET_MARGIN_MS = 20_000
+const CONTINUOUS_MAX_ROUNDS = 20
 const EXECUTABLE_TTL_MS = 10 * 60_000
 const PERSISTENT_TASK_TIMEOUT_MS = 24 * 60 * 60_000 + 5 * 60_000
 const MAX_RPC_TEXT = 40_000
@@ -1212,11 +1213,42 @@ export class WorkgroupEngine {
     }
   }
 
+  /**
+   * Build the DeepSeek-driven continuous-work view for a review prompt.
+   * The chain is rooted at the first task; follow-up tasks share its
+   * rootTaskId. Wall-clock time includes lead reviews and any quota pause.
+   */
+  reviewContinuousInfo(task) {
+    if (this.state.settings.continuousMode !== true || task.kind === 'handoff') return null
+    const rootId = task.rootTaskId ?? task.id
+    const root = this.findTask(rootId) ?? task
+    const startedAt = Number.isFinite(root.startedAt)
+      ? root.startedAt
+      : (Number.isFinite(root.createdAt) ? root.createdAt : nowMs())
+    const elapsedMs = Math.max(0, nowMs() - startedAt)
+    const effort = this.codexState().current.reasoningEffort ?? ''
+    return {
+      enabled: true,
+      rootTask: root,
+      rootId,
+      isRoot: root.id === task.id,
+      startedAt,
+      elapsedMs,
+      minMs: this.state.settings.continuousMinMs,
+      maxMs: this.state.settings.continuousMaxMs,
+      maxRounds: CONTINUOUS_MAX_ROUNDS,
+      minLabel: formatCodexDuration(this.state.settings.continuousMinMs),
+      maxLabel: formatCodexDuration(this.state.settings.continuousMaxMs),
+      codexEffort: effort === '' ? 'Max' : effortLabel(effort),
+    }
+  }
+
   forceReviewText(task, result, round, maxRounds) {
     const prompt = buildReviewPrompt({
       task, result: result.finalText ?? '', workspace: this.state.room.workspace, quotaLine: this.quotaLine(),
       round, maxRounds, durationMs: result.durationMs ?? (Date.now() - (task.startedAt ?? Date.now())),
       contexts: this.state.contexts,
+      continuous: this.reviewContinuousInfo(task),
     })
     this.enqueueWorkerWake(prompt)
   }
@@ -1263,23 +1295,46 @@ export class WorkgroupEngine {
     if (body === '') throw new WorkgroupError('workgroup/empty-task', '派给 Codex 的任务不能为空')
     if (body.length > MAX_RPC_TEXT) throw new WorkgroupError('workgroup/too-long', '派给 Codex 的任务过长')
     const maxRounds = this.state.settings.maxAutoReviewRounds
+    const continuous = this.state.settings.continuousMode === true
     const context = this.workerTurnContext
     let round = 0
     let rootTaskId = null
     let parentTaskId = null
     let roundNote = ''
     if (context?.kind === 'review' && context.taskId) {
-      if (context.round >= maxRounds) {
+      const parent = this.findTask(context.taskId)
+      const rootTaskIdForChain = parent?.rootTaskId ?? context.taskId
+      const parentRound = Number.isFinite(context.round) ? context.round : 0
+      if (continuous) {
+        const root = this.findTask(rootTaskIdForChain) ?? parent
+        const startedAt = Number.isFinite(root?.startedAt)
+          ? root.startedAt
+          : (Number.isFinite(root?.createdAt) ? root.createdAt : nowMs())
+        const elapsedMs = Math.max(0, nowMs() - startedAt)
+        if (elapsedMs >= this.state.settings.continuousMaxMs) {
+          throw new WorkgroupError(
+            'workgroup/review-limit',
+            `持续任务已运行约 ${Math.max(1, Math.round(elapsedMs / 60_000))} 分钟，达到单次连续任务上限（${formatCodexDuration(this.state.settings.continuousMaxMs)}）；不要再派新任务，请给出最终审查结论、已完成内容和剩余待办。`,
+          )
+        }
+        if (parentRound >= CONTINUOUS_MAX_ROUNDS) {
+          throw new WorkgroupError(
+            'workgroup/review-limit',
+            `持续任务已到达 ${CONTINUOUS_MAX_ROUNDS} 轮跟进安全上限；不要再派新任务，请给出最终审查结论和用户下一步。`,
+          )
+        }
+      } else if (parentRound >= maxRounds) {
         throw new WorkgroupError(
           'workgroup/review-limit',
           `自动复查已到达上限（${maxRounds} 轮），不要再派新的修复任务；请直接给出最终审查结论和用户下一步。`,
         )
       }
-      const parent = this.findTask(context.taskId)
-      round = context.round + 1
+      round = parentRound + 1
       parentTaskId = context.taskId
-      rootTaskId = parent?.rootTaskId ?? context.taskId
-      roundNote = `这是领队在自动审查后安排的修复/跟进任务（第 ${round} 轮），请针对审查发现继续处理。`
+      rootTaskId = rootTaskIdForChain
+      roundNote = continuous
+        ? `这是持续工作模式的第 ${round} 轮跟进任务（根任务 #${rootTaskIdForChain.replace(/^task-/, '')}）。请对照根任务总目标，聚焦本子任务并完成可验收的成果；领队会继续判断下一步。`
+        : `这是领队在自动审查后安排的修复/跟进任务（第 ${round} 轮），请针对审查发现继续处理。`
     } else if (context?.kind === 'review' && !context.taskId) {
       rootTaskId = null
     }
@@ -1380,6 +1435,39 @@ export class WorkgroupEngine {
       if (rounded !== this.state.settings.codexIdleTimeoutMs) {
         next.codexIdleTimeoutMs = rounded
         changed.push(rounded === 0 ? '无输出超时看门狗已关闭（下一任务生效）' : `无输出超时改为 ${formatCodexDuration(rounded)}（下一任务生效）`)
+      }
+    }
+    if (typeof patch.continuousMode === 'boolean' && patch.continuousMode !== this.state.settings.continuousMode) {
+      next.continuousMode = patch.continuousMode
+      changed.push(`持续工作模式${patch.continuousMode ? '开启（DeepSeek 自动判断下一步，Codex 保持当前 Max 强度）' : '关闭（仅按普通自动审查轮数）'}`)
+    }
+    if (patch.continuousMinMs !== undefined || patch.continuousMaxMs !== undefined) {
+      let nextMin = this.state.settings.continuousMinMs
+      let nextMax = this.state.settings.continuousMaxMs
+      if (patch.continuousMinMs !== undefined) {
+        const value = Number(patch.continuousMinMs)
+        if (!Number.isFinite(value) || value < MIN_CONTINUOUS_MS || value > MAX_CONTINUOUS_MS) {
+          throw new WorkgroupError('workgroup/invalid-setting', '持续任务最低目标需在 10 分钟到 24 小时之间')
+        }
+        nextMin = Math.floor(value)
+      }
+      if (patch.continuousMaxMs !== undefined) {
+        const value = Number(patch.continuousMaxMs)
+        if (!Number.isFinite(value) || value < MIN_CONTINUOUS_MS || value > MAX_CONTINUOUS_MS) {
+          throw new WorkgroupError('workgroup/invalid-setting', '持续任务单次上限需在 10 分钟到 24 小时之间')
+        }
+        nextMax = Math.floor(value)
+      }
+      if (nextMax < nextMin) {
+        throw new WorkgroupError('workgroup/invalid-setting', '持续任务的单次上限不能小于最低目标')
+      }
+      if (nextMin !== this.state.settings.continuousMinMs) {
+        next.continuousMinMs = nextMin
+        changed.push(`持续任务最低目标改为 ${formatCodexDuration(nextMin)}`)
+      }
+      if (nextMax !== this.state.settings.continuousMaxMs) {
+        next.continuousMaxMs = nextMax
+        changed.push(`持续任务单次上限改为 ${formatCodexDuration(nextMax)}`)
       }
     }
     if (typeof patch.codexExecutable === 'string') {
@@ -2278,6 +2366,9 @@ export class WorkgroupEngine {
         codexSandbox: this.state.settings.codexSandbox,
         codexTimeoutMs: this.state.settings.codexTimeoutMs,
         codexIdleTimeoutMs: this.state.settings.codexIdleTimeoutMs,
+        continuousMode: this.state.settings.continuousMode,
+        continuousMinMs: this.state.settings.continuousMinMs,
+        continuousMaxMs: this.state.settings.continuousMaxMs,
       },
       models: {
         lead: {

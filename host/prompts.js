@@ -124,8 +124,9 @@ export function buildUserWakePrompt({ text, workspace, quotaLine, taskSummary, b
   return lines.join('\n')
 }
 
-export function buildReviewPrompt({ task, result, workspace, quotaLine, round, maxRounds, durationMs, contexts }) {
+export function buildReviewPrompt({ task, result, workspace, quotaLine, round, maxRounds, durationMs, contexts, continuous }) {
   const lines = []
+  const cont = continuous !== null && continuous !== undefined && continuous.enabled === true ? continuous : null
   lines.push('[工作组唤醒 · Codex 任务完成，需要自动审查]')
   lines.push('')
   lines.push(`任务 #${task.id.replace(/^task-/, '')}「${task.title}」已经完成（第 ${String(task.attempts)} 次尝试，用时 ${Math.max(1, Math.round(durationMs / 1000))} 秒）。`)
@@ -143,11 +144,41 @@ export function buildReviewPrompt({ task, result, workspace, quotaLine, round, m
     lines.push('')
     lines.push(...briefing)
   }
+  if (cont !== null) {
+    const root = cont.rootTask ?? task
+    lines.push('')
+    lines.push('### 持续工作模式（DeepSeek 判断下一步，Codex 保持 Max）')
+    lines.push(`- 根任务 #${root.id.replace(/^task-/, '')}「${root.title}」；本次连续任务自开始已运行约 ${Math.max(1, Math.round(cont.elapsedMs / 60_000))} 分钟（含审查/排队时间）。`)
+    lines.push(`- 最低目标 ${cont.minLabel}、单次上限 ${cont.maxLabel}；安全上限 ${cont.maxRounds} 轮跟进（时间预算优先）。`)
+    lines.push(`- Codex 保持当前思考强度（${cont.codexEffort || 'Max'}）；不要为了长跑切换到 persistent，持续效果由你判断下一步任务并自动派单实现。`)
+    if (cont.isRoot === true) {
+      lines.push('- 本轮就是根任务的第一段；请对照上面的任务要求判断总目标完成度。')
+    } else {
+      lines.push('- 根任务总目标（节选）：')
+      lines.push(clip(root.body, 8_000))
+    }
+    lines.push('- 若总目标尚未完成、额度正常且没有无法继续的阻塞：不要停下来等用户确认，也不要因为这一轮通过就提前收尾；请定义下一项具体、可验收的 Codex 子任务并立即调用 workgroup_dispatch_codex。')
+    lines.push('- 若总目标已完成，或额度不足/遇到无法继续的阻塞：正常给出结论、已完成内容和剩余待办；不要为了凑时长派无意义任务。')
+    if (cont.elapsedMs < cont.minMs) {
+      lines.push(`- 目前仍在 ${cont.minLabel} 最低目标之前；只要还有实质剩余工作，就继续推进。`)
+    } else {
+      lines.push(`- 已达到 ${cont.minLabel} 最低目标；若仍有明确剩余工作，可以继续到总目标完成或 ${cont.maxLabel} 上限。`)
+    }
+  }
   lines.push('')
-  lines.push(`这是第 ${String(round)} 轮自动复查（当前最多自动复查 ${String(maxRounds)} 轮）。`)
-  if (round >= maxRounds) {
+  const continuousAtLimit = cont !== null && (cont.elapsedMs >= cont.maxMs || round >= cont.maxRounds)
+  if (cont !== null) {
+    lines.push(`这是第 ${String(round)} 轮自动复查（持续工作模式；第 ${String(round)} 轮跟进；最低 ${cont.minLabel}，上限 ${cont.maxLabel}）。`)
+    if (continuousAtLimit) {
+      lines.push('已经达到持续任务的时间/轮次上限：这一轮只做最终核实并给出结论/用户下一步，不要再调用 workgroup_dispatch_codex。')
+    } else {
+      lines.push('请按持续工作模式判断下一步：目标未完成就立即派单，不要停下来等用户确认；目标已完成或受阻就收尾并说明。')
+    }
+  } else if (round >= maxRounds) {
+    lines.push(`这是第 ${String(round)} 轮自动复查（当前最多自动复查 ${String(maxRounds)} 轮）。`)
     lines.push('已经达到自动复查上限：这一轮只做最终核实并给出结论/用户下一步，不要再调用 workgroup_dispatch_codex，除非这是你独立发现的另一种阻塞性问题。')
   } else {
+    lines.push(`这是第 ${String(round)} 轮自动复查（当前最多自动复查 ${String(maxRounds)} 轮）。`)
     lines.push('如果发现必须修复的问题，可以调用 workgroup_dispatch_codex 继续派单；否则给出通过结论。修复完成后系统会再次唤醒你复查。')
   }
   lines.push('')

@@ -173,7 +173,7 @@ sequenceDiagram
   - 把最终文本作为 Codex 消息写回房间；
   - 非 `handoff` 且 `autoReview` 开启时，将审查提示入队给领队；
   - `handoff` 跳过自动审查；
-  - 记录审查轮次，领队继续派单时受 `maxAutoReviewRounds`（默认 2）限制。
+  - 记录审查轮次；普通模式（`continuousMode=false`）领队继续派单时受 `maxAutoReviewRounds`（默认 2）限制。
 - **长任务超时**：
   - `runCodex` 使用两个计时器：`timeoutMs` 硬上限（默认 4 小时）和 `idleTimeoutMs` 无输出看门狗（默认 30 分钟；任意 stdout/stderr 输出会重置）；`timeoutKind` 为 `hard` 或 `idle`。
   - `persistent`（仅普通任务、非 `handoff`）使用 `max(codexTimeoutMs, 24h + 5m)` 硬上限并关闭无输出看门狗；`handoff` 仍会降级为 `high` 并使用普通超时。
@@ -181,6 +181,15 @@ sequenceDiagram
   - `retryTask` 清除 `task.timeoutKind` 并重新排队；任务原有工作区改动保留。
 - 取消运行中任务会中止子进程并清理进程树（Windows 使用 `taskkill /T /F`）。
 - 进程中断恢复：`start()` 会把遗留的 `running` 任务改为 `queued` 并重新运行整个任务；不续接旧 Codex 线程。
+
+### 持续工作模式（DeepSeek 调度 + Codex Max）
+
+- **目标**：Codex 保持当前 **Max** 思考强度，不依赖 `persistent`；由 DeepSeek 领队在每个子任务完成后判断下一步并派发下一段 Max 任务，达到类似 persistent 的连续推进效果。
+- **链**：初始任务为根任务（`rootTaskId` = 自身）；审查后派发的跟进任务继承 `rootTaskId`，`round` 递增（`parentTaskId` 指向刚审查的任务）。链开始时间取根任务 `startedAt`；`reviewContinuousInfo(task)` 计算已运行时间、最低目标、单次上限与 Codex 当前强度。
+- **审查提示**（`buildReviewPrompt`）：持续模式下附加根任务完整目标（非首轮）、已运行时间、`continuousMinMs` / `continuousMaxMs`、剩余时间、第几轮跟进与安全轮次；明确要求领队保持 Codex 当前 Max 强度、不要切 persistent；总目标未完成且额度正常时立即派下一项可验收子任务，不要停下等用户确认；目标完成/额度不足/受阻时收尾。
+- **派单限制**（`dispatchFromLead`）：持续模式忽略 `maxAutoReviewRounds`，允许在 `elapsed < continuousMaxMs` 且 `round < CONTINUOUS_MAX_ROUNDS`（20）时继续派单；超时或超轮次返回 `workgroup/review-limit`，要求领队收尾。普通模式仍按 `maxAutoReviewRounds`。
+- **默认值**：`continuousMode=true`、`continuousMinMs=90min`（1.5 小时）、`continuousMaxMs=4h`（4 小时）。可通过 `set_settings` 调整（10 分钟–24 小时，max ≥ min）；界面「协作设置」提供开关。
+- **依赖与边界**：持续模式只在 `autoReview` 开启且任务非 `handoff` 时触发；`autoReview=false` 时不自动推进。最低 1.5 小时是“只要总目标未完成且额度正常就不要提前收工”的目标，不是强制空转；总目标提前完成、额度不足、用户取消或领队判断受阻时可以提前收尾。每个子任务仍受 4 小时硬上限和 30 分钟无输出看门狗约束；持续模式只通过提示词要求领队保持 Max、不自动切 persistent；若用户手动选择 persistent，子任务仍按 24 小时规则运行。
 
 ### 额度等待与自动续跑
 
@@ -195,7 +204,7 @@ sequenceDiagram
 `state.json` 的主要结构：
 
 ```text
-version            状态版本（STATE_VERSION = 3）
+version            状态版本（STATE_VERSION = 4）
 revision           单调递增修订号，供 UI 对比
 room               id/name/workspace/workerSessionId/workerPreset/createdAt
 quota              limitedUntil/message/updatedAt/lastResetText/fallback
@@ -203,6 +212,7 @@ settings           autoReview/autoResume/codexSandbox/codexExecutable
                    leadProvider/leadModel/leadReasoningEffort
                    codexModel/codexReasoningEffort/geminiModel
                    quotaRetryFallbackMs/codexTimeoutMs/codexIdleTimeoutMs/maxAutoReviewRounds
+                   continuousMode/continuousMinMs/continuousMaxMs
 messages           最近消息（最多 600 条）
 tasks              Codex 任务（最多 80 个；活动任务优先保留）
 contexts           已导入上下文元数据（最多 40 条）
@@ -216,6 +226,7 @@ nextTaskNumber     下一个任务编号
 - 用户消息的 `meta.attachments` 保存 `{id,name,kind,mime,size,relPath}`；`normalizeState` 校验并保留该形状；撤回时整段 `meta` 清空，因此附件引用会移除（磁盘文件保留）。
 - 上下文条目保存 `owner`（归属成员，默认 `source`）、`targets`（实际接收方数组）和兼容字段 `target`（`targets[0]`）。旧状态的 `target` 会迁移为 `targets: [target]`，不会追加以往未参与的成员。
 - 普通任务默认 `codexTimeoutMs=4h`、`codexIdleTimeoutMs=30m`；v2 状态里保存的旧默认 30 分钟（`1800000`）在升级到 v3 时迁移为 4 小时，显式设置的新值（含 30 分钟、`0` 关闭看门狗）在后续加载中保留。超时/看门狗可在 `workgroup_control` 的 `set_settings` 中调整并校验（1 分钟–24 小时，`0` 仅用于关闭无输出看门狗）。
+- 持续工作模式默认 `continuousMode=true`、`continuousMinMs=90m`、`continuousMaxMs=4h`；v4 升级会为旧状态自动补全这三个字段；`continuousMinMs` / `continuousMaxMs` 允许 10 分钟–24 小时，且上限不能小于最低目标。
 - 裁剪只影响状态中的消息/任务/上下文元数据，不删除工作区里的 `.workgroup/contexts/` 文件，也不删除 DSH/Codex 的原始会话。
 - `normalizeState` 为旧状态补全字段、修正类型和排序；升级状态结构时应递增 `STATE_VERSION` 并保持向后兼容。
 

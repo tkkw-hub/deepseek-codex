@@ -417,9 +417,12 @@ OK('Codex hard task cap still stops a continuously active task')
 
 {
   const defaults = createDefaultState({ workspace: 'C:\\work', roomName: 'Codex 工作组', workerPreset: 'standard' })
-  assert.equal(STATE_VERSION, 3)
+  assert.equal(STATE_VERSION, 4)
   assert.equal(defaults.settings.codexTimeoutMs, DEFAULT_CODEX_TIMEOUT_MS)
   assert.equal(defaults.settings.codexIdleTimeoutMs, DEFAULT_CODEX_IDLE_TIMEOUT_MS)
+  assert.equal(defaults.settings.continuousMode, true)
+  assert.equal(defaults.settings.continuousMinMs, 90 * 60_000)
+  assert.equal(defaults.settings.continuousMaxMs, 4 * 60 * 60_000)
   assert.equal(DEFAULT_CODEX_TIMEOUT_MS, 4 * 60 * 60_000)
   assert.equal(DEFAULT_CODEX_IDLE_TIMEOUT_MS, 30 * 60_000)
   assert.equal(formatCodexDuration(DEFAULT_CODEX_TIMEOUT_MS), '4 小时')
@@ -428,17 +431,27 @@ OK('Codex hard task cap still stops a continuously active task')
   // A v2 state stored the old 30-minute default. It must migrate to the new
   // 4-hour default instead of silently keeping the too-short limit.
   const legacy = normalizeState({ version: 2, settings: { codexTimeoutMs: 30 * 60_000 } }, defaults)
-  assert.equal(legacy.version, 3)
+  assert.equal(legacy.version, 4)
   assert.equal(legacy.settings.codexTimeoutMs, DEFAULT_CODEX_TIMEOUT_MS)
   assert.equal(legacy.settings.codexIdleTimeoutMs, DEFAULT_CODEX_IDLE_TIMEOUT_MS)
+  assert.equal(legacy.settings.continuousMode, true)
 
   // An explicit value in a v3 state (including 30 minutes or a disabled idle
   // watchdog) is preserved on later loads.
-  const explicit = normalizeState({ version: 3, settings: { codexTimeoutMs: 30 * 60_000, codexIdleTimeoutMs: 0 } }, defaults)
+  const explicit = normalizeState({
+    version: 4,
+    settings: {
+      codexTimeoutMs: 30 * 60_000, codexIdleTimeoutMs: 0,
+      continuousMode: false, continuousMinMs: 20 * 60_000, continuousMaxMs: 2 * 60 * 60_000,
+    },
+  }, defaults)
   assert.equal(explicit.settings.codexTimeoutMs, 30 * 60_000)
   assert.equal(explicit.settings.codexIdleTimeoutMs, 0)
+  assert.equal(explicit.settings.continuousMode, false)
+  assert.equal(explicit.settings.continuousMinMs, 20 * 60_000)
+  assert.equal(explicit.settings.continuousMaxMs, 2 * 60 * 60_000)
 }
-OK('long-task timeout defaults and v2 -> v3 state migration')
+OK('long-task timeout and continuous-mode defaults with state migration')
 
 // ---------------------------------------------------------------------------
 // Engine transitions with a minimal context
@@ -506,6 +519,11 @@ function fakeRun(overrides = {}) {
     assert.equal(engine.reviewPrompts.length, 1)
     assert.match(engine.reviewPrompts[0], /Done\. Tests pass\./)
     assert.match(engine.reviewPrompts[0], /第 0 轮自动复查/)
+    assert.match(engine.reviewPrompts[0], /持续工作模式/)
+    assert.match(engine.reviewPrompts[0], /Codex 保持当前思考强度/)
+    assert.match(engine.reviewPrompts[0], /最低目标 1\.5 小时/)
+    assert.match(engine.reviewPrompts[0], /不要停下来等用户确认/)
+    assert.match(engine.reviewPrompts[0], /workgroup_dispatch_codex/)
     assert.match(engine.reviewPrompts[0], /WG_INTERNAL kind=review task=task-1 round=0/)
     assert.ok(Number.isFinite(task.autoReviewRequestedAt))
     engine.state.settings.autoReview = false
@@ -572,6 +590,7 @@ OK('auto-resume off keeps waiting tasks for manual retry')
   const { engine, dir } = makeEngine()
   try {
     engine.state.settings.maxAutoReviewRounds = 2
+    engine.state.settings.continuousMode = false
     engine.state.room.workerSessionId = 'session-test'
     const parent = makeTask(engine, 'task-1', { status: 'done', rootTaskId: 'task-1' })
     engine.workerTurnContext = { kind: 'review', taskId: parent.id, round: 1 }
@@ -594,6 +613,71 @@ OK('auto-resume off keeps waiting tasks for manual retry')
   }
 }
 OK('lead dispatch lineage and automatic-review cap')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    const root = makeTask(engine, 'task-30', {
+      status: 'done', rootTaskId: 'task-30', round: 0,
+      startedAt: Date.now() - 15 * 60_000,
+      body: 'ROOT-GOAL: 完成官网上传前的全部前后端与合规工作',
+    })
+    const child = makeTask(engine, 'task-31', {
+      status: 'running', rootTaskId: 'task-30', parentTaskId: 'task-30', round: 1,
+      startedAt: Date.now() - 5 * 60_000,
+      body: '本轮子任务：补齐合规页面',
+    })
+    engine.completeCodexRun(child, fakeRun({ finalText: '子任务完成，合规页已补齐。' }))
+    assert.equal(engine.reviewPrompts.length, 1)
+    const prompt = engine.reviewPrompts[0]
+    assert.match(prompt, /持续工作模式/)
+    assert.match(prompt, /根任务 #30/)
+    assert.match(prompt, /ROOT-GOAL/)
+    assert.match(prompt, /最低目标 1\.5 小时/)
+    assert.match(prompt, /单次上限 4 小时/)
+    assert.match(prompt, /Codex 保持当前思考强度/)
+    assert.match(prompt, /不要停下来等用户确认/)
+    assert.match(prompt, /第 1 轮自动复查/)
+    assert.match(prompt, /WG_INTERNAL kind=review task=task-31 round=1/)
+    assert.ok(root.startedAt < child.startedAt)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('continuous review prompt carries the root objective, 90-minute target and Max guidance')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    engine.state.settings.continuousMode = true
+    engine.state.settings.maxAutoReviewRounds = 2
+    const parent = makeTask(engine, 'task-20', {
+      status: 'done', rootTaskId: 'task-20', startedAt: Date.now() - 10 * 60_000,
+    })
+    engine.workerTurnContext = { kind: 'review', taskId: parent.id, round: 2 }
+    const message = engine.dispatchFromLead({ task: '继续做下一阶段并验收', title: '下一阶段' })
+    assert.match(message, /已交给 Codex/)
+    const child = engine.state.tasks[engine.state.tasks.length - 1]
+    assert.equal(child.round, 3)
+    assert.equal(child.rootTaskId, 'task-20')
+    assert.equal(child.parentTaskId, 'task-20')
+    assert.match(child.roundNote, /持续工作模式/)
+
+    const expiredRoot = makeTask(engine, 'task-21', {
+      status: 'done', rootTaskId: 'task-21', startedAt: Date.now() - 5 * 60 * 60_000,
+    })
+    engine.workerTurnContext = { kind: 'review', taskId: expiredRoot.id, round: 0 }
+    assert.throws(() => engine.dispatchFromLead({ task: '超过时间预算' }), /持续任务已运行|单次连续任务上限/)
+
+    engine.state.settings.continuousMode = false
+    const normalRoot = makeTask(engine, 'task-22', { status: 'done', rootTaskId: 'task-22' })
+    engine.workerTurnContext = { kind: 'review', taskId: normalRoot.id, round: 2 }
+    assert.throws(() => engine.dispatchFromLead({ task: '普通自动复查上限' }), /自动复查已到达上限/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('continuous mode lets DeepSeek keep dispatching past the old 2-round cap until the 4-hour budget')
 
 {
   const { engine, dir } = makeEngine()
@@ -1165,18 +1249,33 @@ OK('Gemini key is stored via DSH credentials and never exposed; model switching 
   try {
     assert.equal(engine.state.settings.codexTimeoutMs, DEFAULT_CODEX_TIMEOUT_MS)
     assert.equal(engine.state.settings.codexIdleTimeoutMs, DEFAULT_CODEX_IDLE_TIMEOUT_MS)
+    assert.equal(engine.state.settings.continuousMode, true)
+    assert.equal(engine.state.settings.continuousMinMs, 90 * 60_000)
+    assert.equal(engine.state.settings.continuousMaxMs, 4 * 60 * 60_000)
     assert.equal(engine.publicState().settings.codexTimeoutMs, DEFAULT_CODEX_TIMEOUT_MS)
     assert.equal(engine.publicState().settings.codexIdleTimeoutMs, DEFAULT_CODEX_IDLE_TIMEOUT_MS)
+    assert.equal(engine.publicState().settings.continuousMode, true)
+    assert.equal(engine.publicState().settings.continuousMinMs, 90 * 60_000)
+    assert.equal(engine.publicState().settings.continuousMaxMs, 4 * 60 * 60_000)
     engine.updateSettings({ codexTimeoutMs: 2 * 60 * 60_000, codexIdleTimeoutMs: 10 * 60_000 })
     assert.equal(engine.state.settings.codexTimeoutMs, 2 * 60 * 60_000)
     assert.equal(engine.state.settings.codexIdleTimeoutMs, 10 * 60_000)
     assert.match(engine.state.messages.at(-1).text, /普通任务超时上限改为 2 小时/)
     engine.updateSettings({ codexIdleTimeoutMs: 0 })
     assert.equal(engine.state.settings.codexIdleTimeoutMs, 0)
+    engine.updateSettings({ continuousMode: false, continuousMinMs: 20 * 60_000, continuousMaxMs: 2 * 60 * 60_000 })
+    assert.equal(engine.state.settings.continuousMode, false)
+    assert.equal(engine.state.settings.continuousMinMs, 20 * 60_000)
+    assert.equal(engine.state.settings.continuousMaxMs, 2 * 60 * 60_000)
     assert.throws(() => engine.updateSettings({ codexTimeoutMs: 1_000 }), /超时上限/)
     assert.throws(() => engine.updateSettings({ codexIdleTimeoutMs: 1_000 }), /无输出超时/)
+    assert.throws(() => engine.updateSettings({ continuousMinMs: 3 * 60 * 60_000, continuousMaxMs: 60 * 60_000 }), /不能小于最低目标/)
+    assert.throws(() => engine.updateSettings({ continuousMaxMs: 5 * 60_000 }), /单次上限/)
     assert.equal(engine.state.settings.codexTimeoutMs, 2 * 60 * 60_000)
     assert.equal(engine.state.settings.codexIdleTimeoutMs, 0)
+    assert.equal(engine.state.settings.continuousMode, false)
+    assert.equal(engine.state.settings.continuousMinMs, 20 * 60_000)
+    assert.equal(engine.state.settings.continuousMaxMs, 2 * 60 * 60_000)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

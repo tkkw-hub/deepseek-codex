@@ -130,7 +130,7 @@ export function createRoomInspectTool(engine) {
 export function createRoomControlTool(engine) {
   return {
     name: 'workgroup_control',
-    description: '维护「Codex 工作组」的本地设置和任务：设置 Codex 程序路径、切换自动审查/自动续跑/沙箱/任务超时、更换工作目录、取消或重试任务；也可以列出/导入 Codex 或 DeepSeek 历史对话作为只读交接上下文，以及查看/切换 DeepSeek 领队、Codex 与 Gemini 的模型和思考强度（支持 GPT-6.3-Astra 的持续思考 persistent）。只影响本机工作组；导入时 handoff 会同时唤醒除上下文所属方之外的另外两个 AI（按分工只读阅读，Gemini 提供独立第二意见，不唤醒上下文所属方）。',
+    description: '维护「Codex 工作组」的本地设置和任务：设置 Codex 程序路径、切换自动审查/自动续跑/沙箱/任务超时/持续工作模式、更换工作目录、取消或重试任务；也可以列出/导入 Codex 或 DeepSeek 历史对话作为只读交接上下文，以及查看/切换 DeepSeek 领队、Codex 与 Gemini 的模型和思考强度（支持 GPT-6.3-Astra 的持续思考 persistent）。只影响本机工作组；导入时 handoff 会同时唤醒除上下文所属方之外的另外两个 AI（按分工只读阅读，Gemini 提供独立第二意见，不唤醒上下文所属方）。',
     parameters: {
       type: 'object',
       properties: {
@@ -167,6 +167,18 @@ export function createRoomControlTool(engine) {
         codexIdleTimeoutMs: {
           type: 'number',
           description: 'set_settings 时可选：Codex 连续无输出多久后终止（毫秒；0 关闭看门狗；默认 30 分钟；下一任务生效）。',
+        },
+        continuousMode: {
+          type: 'boolean',
+          description: 'set_settings 时可选：是否开启 DeepSeek 持续工作模式（Codex 保持当前 Max 思考强度，由领队判断下一步并自动继续；默认 true）。',
+        },
+        continuousMinMs: {
+          type: 'number',
+          description: 'set_settings 时可选：持续工作模式的最低目标时长（毫秒；10 分钟到 24 小时；默认 90 分钟）。只要总目标未完成且额度正常，领队会继续推进到至少该时长。',
+        },
+        continuousMaxMs: {
+          type: 'number',
+          description: 'set_settings 时可选：一次连续任务链的单次上限（毫秒；10 分钟到 24 小时，不能小于最低目标；默认 4 小时）。',
         },
         workspace: {
           type: 'string',
@@ -226,6 +238,9 @@ export function createRoomControlTool(engine) {
             ...(typeof args.codexSandbox === 'string' ? { codexSandbox: args.codexSandbox } : {}),
             ...(typeof args.codexTimeoutMs === 'number' ? { codexTimeoutMs: args.codexTimeoutMs } : {}),
             ...(typeof args.codexIdleTimeoutMs === 'number' ? { codexIdleTimeoutMs: args.codexIdleTimeoutMs } : {}),
+            ...(typeof args.continuousMode === 'boolean' ? { continuousMode: args.continuousMode } : {}),
+            ...(typeof args.continuousMinMs === 'number' ? { continuousMinMs: args.continuousMinMs } : {}),
+            ...(typeof args.continuousMaxMs === 'number' ? { continuousMaxMs: args.continuousMaxMs } : {}),
           })
           return `工作组设置已更新。\n\n${engine.describe(3)}`
         }

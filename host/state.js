@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-export const STATE_VERSION = 3
+export const STATE_VERSION = 4
 export const MAX_MESSAGES = 600
 export const MAX_TASKS = 80
 export const MAX_CONTEXTS = 40
@@ -13,6 +13,10 @@ export const DEFAULT_CODEX_TIMEOUT_MS = 4 * 60 * 60_000
 export const DEFAULT_CODEX_IDLE_TIMEOUT_MS = 30 * 60_000
 export const MIN_CODEX_TIMEOUT_MS = 60_000
 export const MAX_CODEX_TIMEOUT_MS = 24 * 60 * 60_000
+export const DEFAULT_CONTINUOUS_MIN_MS = 90 * 60_000
+export const DEFAULT_CONTINUOUS_MAX_MS = 4 * 60 * 60_000
+export const MIN_CONTINUOUS_MS = 10 * 60_000
+export const MAX_CONTINUOUS_MS = 24 * 60 * 60_000
 
 export function resolveStateDir(configuredDir) {
   if (typeof configuredDir === 'string' && configuredDir.trim() !== '') {
@@ -57,6 +61,9 @@ export function createDefaultState({ workspace, roomName, workerPreset }) {
       quotaRetryFallbackMs: 30 * 60_000,
       codexTimeoutMs: DEFAULT_CODEX_TIMEOUT_MS,
       codexIdleTimeoutMs: DEFAULT_CODEX_IDLE_TIMEOUT_MS,
+      continuousMode: true,
+      continuousMinMs: DEFAULT_CONTINUOUS_MIN_MS,
+      continuousMaxMs: DEFAULT_CONTINUOUS_MAX_MS,
       maxAutoReviewRounds: 2,
     },
     messages: [],
@@ -124,6 +131,18 @@ export function normalizeState(state, defaults) {
     : Number.isFinite(rawIdle) && rawIdle >= MIN_CODEX_TIMEOUT_MS
       ? Math.min(MAX_CODEX_TIMEOUT_MS, Math.floor(rawIdle))
       : settings.codexIdleTimeoutMs
+  state.settings.continuousMode = typeof state.settings.continuousMode === 'boolean'
+    ? state.settings.continuousMode
+    : settings.continuousMode
+  state.settings.continuousMinMs = Number.isFinite(state.settings.continuousMinMs) && state.settings.continuousMinMs >= MIN_CONTINUOUS_MS
+    ? Math.min(MAX_CONTINUOUS_MS, Math.floor(state.settings.continuousMinMs))
+    : settings.continuousMinMs
+  state.settings.continuousMaxMs = Number.isFinite(state.settings.continuousMaxMs) && state.settings.continuousMaxMs >= MIN_CONTINUOUS_MS
+    ? Math.min(MAX_CONTINUOUS_MS, Math.floor(state.settings.continuousMaxMs))
+    : settings.continuousMaxMs
+  if (state.settings.continuousMaxMs < state.settings.continuousMinMs) {
+    state.settings.continuousMaxMs = state.settings.continuousMinMs
+  }
   state.settings.maxAutoReviewRounds = Number.isFinite(state.settings.maxAutoReviewRounds)
     ? Math.max(0, Math.min(10, Math.floor(state.settings.maxAutoReviewRounds)))
     : settings.maxAutoReviewRounds

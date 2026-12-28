@@ -54,6 +54,43 @@ export class WorkgroupError extends Error {
 
 function nowMs() { return Date.now() }
 
+function emptyLiveState() {
+  return {
+    deepseek: { active: false, status: 'idle', thinking: '', text: '', tools: [], updatedAt: null },
+    codex: { active: false, taskId: null, title: '', progress: '', thinking: '', tools: [], updatedAt: null },
+    gemini: { active: false, status: 'idle', thinking: '', text: '', updatedAt: null },
+  }
+}
+
+function publicLiveState(live) {
+  return {
+    deepseek: {
+      active: live.deepseek.active === true,
+      status: live.deepseek.status,
+      thinking: clip(live.deepseek.thinking, 12_000),
+      text: clip(live.deepseek.text, 6_000),
+      tools: Array.isArray(live.deepseek.tools) ? live.deepseek.tools.slice(-16) : [],
+      updatedAt: live.deepseek.updatedAt ?? null,
+    },
+    codex: {
+      active: live.codex.active === true,
+      taskId: live.codex.taskId ?? null,
+      title: live.codex.title ?? '',
+      progress: clip(live.codex.progress ?? '', 500),
+      thinking: clip(live.codex.thinking ?? '', 12_000),
+      tools: Array.isArray(live.codex.tools) ? live.codex.tools.slice(-16) : [],
+      updatedAt: live.codex.updatedAt ?? null,
+    },
+    gemini: {
+      active: live.gemini.active === true,
+      status: live.gemini.status,
+      thinking: clip(live.gemini.thinking ?? '', 12_000),
+      text: clip(live.gemini.text ?? '', 6_000),
+      updatedAt: live.gemini.updatedAt ?? null,
+    },
+  }
+}
+
 function clip(text, max) {
   const value = String(text ?? '')
   if (value.length <= max) return value
@@ -65,6 +102,14 @@ function contentText(content) {
   if (!Array.isArray(content)) return ''
   return content
     .filter(block => block !== null && typeof block === 'object' && block.type === 'text')
+    .map(block => block.text)
+    .join('')
+}
+
+function contentReasoning(content) {
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter(block => block !== null && typeof block === 'object' && block.type === 'reasoning' && typeof block.text === 'string')
     .map(block => block.text)
     .join('')
 }
@@ -142,6 +187,7 @@ export class WorkgroupEngine {
 
     this.offSessionEvent = null
     this.offAgentError = null
+    this.offAssistantStream = null
     this.timer = null
     this.saveTimer = null
     this.workerHandle = null
@@ -172,6 +218,10 @@ export class WorkgroupEngine {
     this.geminiRequest = null
     this.geminiModels = [...GEMINI_MODELS]
     this.pendingUploads = new Map()
+    this.live = emptyLiveState()
+    this.lastLiveBump = 0
+    this.liveToolSeen = new Set()
+    this.switchingSession = false
   }
 
   normalizeConfiguredWorkspace(workspace) {
@@ -209,38 +259,391 @@ export class WorkgroupEngine {
     }, 250)
   }
 
-  addMessage({ author, kind = 'message', text, meta }) {
+  findSession(sessionId) {
+    if (typeof sessionId !== 'string' || sessionId === '' || sessionId === this.state.room.id) return null
+    return this.state.sessions.find(session => session.id === sessionId) ?? null
+  }
+
+  addMessage({ author, kind = 'message', text, meta }, sessionId = null) {
+    const target = this.findSession(sessionId)
+    const sink = target !== null
+      ? { messages: target.messages, nextSeq: target.nextSeq }
+      : { messages: this.state.messages, nextSeq: this.state.nextSeq }
     const message = {
       id: `m-${randomUUID()}`,
-      seq: this.state.nextSeq++,
+      seq: sink.nextSeq++,
       author,
       kind,
       text: String(text ?? ''),
       time: nowMs(),
     }
     if (meta !== undefined) message.meta = meta
-    this.state.messages.push(message)
+    sink.messages.push(message)
     // Some callers add system messages while several mutations are in flight;
     // keep the sequence contiguous even when states are trimmed.
-    if (this.state.messages.length > 600) {
-      this.state.messages = this.state.messages.slice(-600)
+    if (sink.messages.length > 600) {
+      sink.messages = sink.messages.slice(-600)
+    }
+    if (target !== null) {
+      target.messages = sink.messages
+      target.nextSeq = sink.nextSeq
+      target.updatedAt = message.time
+    } else {
+      this.state.messages = sink.messages
+      this.state.nextSeq = sink.nextSeq
     }
     this.bump()
     return message
   }
 
-  addSystemStatus(text, taskId) {
+  addSystemStatus(text, taskId, sessionId = null) {
     return this.addMessage({
       author: 'system', kind: 'status', text,
       ...(taskId === undefined ? {} : { meta: { taskId } }),
-    })
+    }, sessionId)
   }
 
-  addSystemError(text, taskId) {
+  addSystemError(text, taskId, sessionId = null) {
     return this.addMessage({
       author: 'system', kind: 'error', text,
       ...(taskId === undefined ? {} : { meta: { taskId } }),
-    })
+    }, sessionId)
+  }
+
+  touchLive(force = false) {
+    const now = nowMs()
+    if (!force && now - this.lastLiveBump < 120) return
+    this.lastLiveBump = now
+    this.bump()
+  }
+
+  resetLive() {
+    this.live = emptyLiveState()
+    this.syncLiveForActiveSession()
+    this.touchLive(true)
+  }
+
+  geminiLiveStart() {
+    this.live.gemini = { active: true, status: 'thinking', thinking: '', text: '', updatedAt: nowMs() }
+    this.touchLive(true)
+  }
+
+  geminiLiveDelta(delta) {
+    if (delta === null || delta === undefined || typeof delta.text !== 'string' || delta.text === '') return
+    if (!this.live.gemini.active) return
+    if (delta.kind === 'thought') {
+      this.live.gemini.thinking = clip(`${this.live.gemini.thinking}${delta.text}`, 12_000)
+      this.live.gemini.status = 'thinking'
+    } else if (delta.kind === 'text') {
+      this.live.gemini.text = clip(`${this.live.gemini.text}${delta.text}`, 6_000)
+      this.live.gemini.status = 'speaking'
+    }
+    this.live.gemini.updatedAt = nowMs()
+    this.touchLive()
+  }
+
+  geminiLiveEnd() {
+    this.live.gemini = { active: false, status: 'idle', thinking: '', text: '', updatedAt: nowMs() }
+    this.touchLive(true)
+  }
+
+  syncLiveForActiveSession() {
+    const running = this.running === null ? null : this.findTask(this.running.taskId)
+    if (running !== null && running !== undefined && running.sessionId === this.state.room.id) {
+      this.live.codex = {
+        active: true,
+        taskId: running.id,
+        title: running.title,
+        progress: running.progress ?? '',
+        thinking: '',
+        tools: Array.isArray(running.processLog) ? running.processLog.slice(-16) : [],
+        updatedAt: nowMs(),
+      }
+    }
+  }
+
+  sessionSummaries() {
+    const activeId = this.state.room.id
+    const summarize = (id, name, room, messages, contexts, updatedAt, active) => {
+      const related = this.state.tasks.filter(task => task.sessionId === id)
+      const running = related.some(task => task.status === 'running')
+      const waiting = related.some(task => task.status === 'waiting_quota')
+      const queued = related.some(task => task.status === 'queued')
+      const lastMessage = messages.length > 0 ? messages[messages.length - 1].time : 0
+      const lastTask = related.reduce((latest, task) => Math.max(latest, task.finishedAt ?? task.startedAt ?? task.createdAt ?? 0), 0)
+      return {
+        id,
+        name,
+        active,
+        workspace: room.workspace,
+        createdAt: room.createdAt,
+        updatedAt: Math.max(Number.isFinite(updatedAt) ? updatedAt : 0, lastMessage, lastTask),
+        messageCount: messages.length,
+        contextCount: contexts.length,
+        running,
+        queued,
+        waiting,
+        status: running ? 'working' : waiting ? 'waiting' : queued ? 'queued' : 'idle',
+        workerActive: active && this.workerAgent?.status === 'running',
+      }
+    }
+    const rows = [summarize(activeId, this.state.room.name, this.state.room, this.state.messages, this.state.contexts, null, true)]
+    for (const session of this.state.sessions) {
+      rows.push(summarize(session.id, session.name, session.room, session.messages, session.contexts, session.updatedAt, false))
+    }
+    return rows.sort((a, b) => Number(b.active) - Number(a.active) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+  }
+
+  snapshotActiveSession() {
+    const room = { ...this.state.room }
+    const messages = this.state.messages
+    const contexts = this.state.contexts
+    const lastMessage = messages.length > 0 ? messages[messages.length - 1].time : 0
+    const lastTask = this.state.tasks
+      .filter(task => task.sessionId === room.id)
+      .reduce((latest, task) => Math.max(latest, task.finishedAt ?? task.startedAt ?? task.createdAt ?? 0), 0)
+    return {
+      id: room.id,
+      name: room.name,
+      room,
+      messages,
+      contexts,
+      nextSeq: this.state.nextSeq,
+      createdAt: room.createdAt,
+      updatedAt: Math.max(lastMessage, lastTask, room.createdAt ?? 0),
+    }
+  }
+
+  sessionSwitchBusyReason() {
+    if (this.switchingSession) return '正在切换会话，请稍候'
+    if (this.workerAgent?.status === 'running' || this.workerTurn !== null) return 'DeepSeek 领队正在处理消息，等这一轮结束后再切换会话'
+    if (this.geminiActive > 0 || this.geminiPending > 0) return 'Gemini 正在分析，等它结束后再切换会话'
+    return null
+  }
+
+  async releaseLeadWorkerForSwitch() {
+    if (this.workerRetryTimer !== null) { clearTimeout(this.workerRetryTimer); this.workerRetryTimer = null }
+    if (this.workerPromise !== null) {
+      try { await this.workerPromise } catch { /* startup failure is handled by normal retry */ }
+    }
+    await this.workerQueue.catch(() => {})
+    if (this.workerAgent?.status === 'running' || this.workerTurn !== null) {
+      throw new WorkgroupError('workgroup/busy', 'DeepSeek 领队正在处理消息，等这一轮结束后再切换会话')
+    }
+    const handle = this.workerHandle
+    this.workerHandle = null
+    this.workerAgent = null
+    this.workerPromise = null
+    this.workerTurn = null
+    this.workerTurnContext = null
+    this.pendingTurnContext = null
+    this.workerToolNames = []
+    this.workerPresetId = null
+    this.workerError = null
+    this.workerRetryCount = 0
+    this.workerQueue = Promise.resolve()
+    if (handle !== null) {
+      try { await handle.dispose() } catch (error) { this.diag(`lead worker dispose on session switch failed: ${String(error)}`) }
+    }
+  }
+
+  applySessionSnapshot(session) {
+    this.state.room = { ...session.room, id: session.id, name: session.name }
+    this.state.messages = Array.isArray(session.messages) ? session.messages : []
+    this.state.contexts = Array.isArray(session.contexts) ? session.contexts : []
+    this.state.nextSeq = Math.max(1, Number.isFinite(session.nextSeq) ? session.nextSeq : 1, ...this.state.messages.map(message => message.seq + 1))
+  }
+
+  async createSession(args = {}) {
+    if (this.switchingSession) throw new WorkgroupError('workgroup/busy', '正在切换会话，请稍候')
+    const reason = this.sessionSwitchBusyReason()
+    if (reason !== null) throw new WorkgroupError('workgroup/busy', reason)
+    this.switchingSession = true
+    try {
+      await this.releaseLeadWorkerForSwitch()
+      this.state.sessions.unshift(this.snapshotActiveSession())
+      const number = Number.isFinite(this.state.nextSessionNumber) ? this.state.nextSessionNumber : 1
+      this.state.nextSessionNumber = number + 1
+      const id = `conv-${number}`
+      const requested = typeof args.name === 'string' ? args.name.trim() : ''
+      const name = requested === '' ? `新会话 ${number}` : requested.slice(0, 60)
+      const now = nowMs()
+      this.state.room = {
+        id,
+        name,
+        workspace: this.state.sessions[0].room.workspace,
+        workerSessionId: null,
+        workerPreset: this.state.sessions[0].room.workerPreset ?? null,
+        createdAt: now,
+      }
+      this.state.messages = []
+      this.state.contexts = []
+      this.state.nextSeq = 1
+      this.pendingUploads.clear()
+      this.resetLive()
+      this.bump()
+      this.persistNow()
+      this.startWorkerWithRetry()
+      this.diag(`created session ${id} (${name})`)
+      return this.publicState()
+    } finally {
+      this.switchingSession = false
+    }
+  }
+
+  async switchSession(sessionId) {
+    const id = typeof sessionId === 'string' ? sessionId.trim() : ''
+    if (id === '') throw new WorkgroupError('workgroup/session-invalid', '缺少会话编号')
+    if (id === this.state.room.id) return this.publicState()
+    if (this.switchingSession) throw new WorkgroupError('workgroup/busy', '正在切换会话，请稍候')
+    const targetIndex = this.state.sessions.findIndex(session => session.id === id)
+    if (targetIndex === -1) throw new WorkgroupError('workgroup/not-found', '找不到这个会话')
+    const reason = this.sessionSwitchBusyReason()
+    if (reason !== null) throw new WorkgroupError('workgroup/busy', reason)
+    this.switchingSession = true
+    try {
+      await this.releaseLeadWorkerForSwitch()
+      const target = this.state.sessions[targetIndex]
+      const snapshot = this.snapshotActiveSession()
+      const remaining = this.state.sessions.filter(session => session.id !== target.id)
+      remaining.unshift(snapshot)
+      // Keep newest first; active is always top-level, not in the snapshot list.
+      remaining.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+      this.state.sessions = remaining
+      this.applySessionSnapshot(target)
+      this.pendingUploads.clear()
+      this.resetLive()
+      this.bump()
+      this.persistNow()
+      this.startWorkerWithRetry()
+      this.resumePendingForActiveSession()
+      this.schedulePump()
+      this.diag(`switched session to ${id} (${target.name})`)
+      return this.publicState()
+    } finally {
+      this.switchingSession = false
+    }
+  }
+
+  renameSession(name, sessionId = null) {
+    const value = typeof name === 'string' ? name.trim() : ''
+    if (value === '') throw new WorkgroupError('workgroup/session-invalid', '会话名称不能为空')
+    const nextName = value.slice(0, 60)
+    const id = typeof sessionId === 'string' && sessionId !== '' ? sessionId : this.state.room.id
+    if (id === this.state.room.id) {
+      this.state.room.name = nextName
+    } else {
+      const session = this.state.sessions.find(item => item.id === id)
+      if (session === undefined) throw new WorkgroupError('workgroup/not-found', '找不到这个会话')
+      session.name = nextName
+      session.room.name = nextName
+      session.updatedAt = Math.max(session.updatedAt ?? 0, nowMs())
+    }
+    this.bump()
+    this.persistNow()
+    return this.publicState()
+  }
+
+  async deleteSession(sessionId = null) {
+    const id = typeof sessionId === 'string' && sessionId !== '' ? sessionId : this.state.room.id
+    const isActive = id === this.state.room.id
+    const session = isActive ? null : this.state.sessions.find(item => item.id === id)
+    if (!isActive && session === undefined) throw new WorkgroupError('workgroup/not-found', '找不到这个会话')
+    const activeTasks = this.state.tasks.filter(task => task.sessionId === id && ACTIVE_TASK_STATUSES.has(task.status))
+    if (activeTasks.length > 0) throw new WorkgroupError('workgroup/busy', '这个会话还有排队/运行/等待额度的任务，暂不能删除')
+    if (isActive) {
+      const reason = this.sessionSwitchBusyReason()
+      if (reason !== null) throw new WorkgroupError('workgroup/busy', reason)
+    }
+    this.switchingSession = true
+    try {
+      if (isActive) await this.releaseLeadWorkerForSwitch()
+      // Terminal task history for the deleted conversation is removed.
+      this.state.tasks = this.state.tasks.filter(task => task.sessionId !== id)
+      if (!isActive) {
+        this.state.sessions = this.state.sessions.filter(item => item.id !== id)
+        this.bump()
+        this.persistNow()
+        return this.publicState()
+      }
+      const next = this.state.sessions[0]
+      this.state.sessions = this.state.sessions.slice(1)
+      if (next !== undefined) {
+        this.applySessionSnapshot(next)
+      } else {
+        const number = Number.isFinite(this.state.nextSessionNumber) ? this.state.nextSessionNumber : 1
+        this.state.nextSessionNumber = number + 1
+        this.state.room = {
+          id: `conv-${number}`,
+          name: `新会话 ${number}`,
+          workspace: this.state.room.workspace,
+          workerSessionId: null,
+          workerPreset: this.state.room.workerPreset ?? null,
+          createdAt: nowMs(),
+        }
+        this.state.messages = []
+        this.state.contexts = []
+        this.state.nextSeq = 1
+      }
+      this.pendingUploads.clear()
+      this.resetLive()
+      this.bump()
+      this.persistNow()
+      this.startWorkerWithRetry()
+      this.resumePendingForActiveSession()
+      this.schedulePump()
+      return this.publicState()
+    } finally {
+      this.switchingSession = false
+    }
+  }
+
+  resumePendingForActiveSession() {
+    const activeId = this.state.room.id
+    const autoReview = this.state.settings.autoReview
+    let changed = false
+    if (!autoReview) {
+      for (const task of this.state.tasks) {
+        if (task.sessionId !== activeId) continue
+        if (task.autoReviewPending || task.timeoutNoticePending) {
+          task.autoReviewPending = false
+          task.timeoutNoticePending = false
+          changed = true
+        }
+      }
+      if (changed) this.persistNow()
+      return
+    }
+    const pendingReviews = this.state.tasks
+      .filter(task => task.sessionId === activeId && task.autoReviewPending === true && task.status === 'done' && task.kind !== 'handoff')
+      .slice(-4)
+    for (const task of pendingReviews) {
+      task.autoReviewPending = false
+      task.autoReviewRequestedAt = nowMs()
+      this.forceReviewText(task, { finalText: task.result ?? '', durationMs: task.durationMs ?? 0 }, task.round, this.state.settings.maxAutoReviewRounds)
+      changed = true
+      this.diag(`resumed deferred auto-review for ${task.id}`)
+    }
+    const pendingNotices = this.state.tasks
+      .filter(task => task.sessionId === activeId && task.timeoutNoticePending === true && task.kind !== 'handoff')
+      .slice(-4)
+    for (const task of pendingNotices) {
+      task.timeoutNoticePending = false
+      const prompt = buildTimeoutPrompt({
+        task,
+        errorText: task.error ?? 'Codex 运行超时',
+        workspace: this.state.room.workspace,
+        quotaLine: this.quotaLine(),
+        taskSummary: this.taskSummary(),
+        contexts: this.state.contexts,
+        logPath: task.logPath,
+        durationMs: task.durationMs ?? 0,
+      })
+      this.enqueueWorkerWake(prompt)
+      changed = true
+      this.diag(`resumed deferred timeout notice for ${task.id}`)
+    }
+    if (changed) this.persistNow()
   }
 
   quotaActive(now = nowMs()) {
@@ -316,7 +719,9 @@ export class WorkgroupEngine {
   }
 
   taskSummary() {
-    const active = this.state.tasks.filter(task => ACTIVE_TASK_STATUSES.has(task.status)).slice(-4)
+    const active = this.state.tasks
+      .filter(task => task.sessionId === this.state.room.id && ACTIVE_TASK_STATUSES.has(task.status))
+      .slice(-4)
     if (active.length === 0) return ''
     return active.map(task => {
       const num = task.id.replace(/^task-/, '')
@@ -365,6 +770,9 @@ export class WorkgroupEngine {
         }
       })
     }
+    if (this.offAssistantStream === null) {
+      this.offAssistantStream = this.ctx.on('agent/assistant-stream', (payload) => this.onAssistantStream(payload))
+    }
     if (this.timer === null) {
       this.timer = setInterval(() => {
         try { this.tick() } catch (error) { this.diag(`tick failed: ${String(error)}`) }
@@ -408,6 +816,10 @@ export class WorkgroupEngine {
     if (this.offAgentError !== null) {
       try { this.offAgentError() } catch { /* already detached */ }
       this.offAgentError = null
+    }
+    if (this.offAssistantStream !== null) {
+      try { this.offAssistantStream() } catch { /* already detached */ }
+      this.offAssistantStream = null
     }
     if (this.timer !== null) { clearInterval(this.timer); this.timer = null }
     if (this.saveTimer !== null) { clearTimeout(this.saveTimer); this.saveTimer = null }
@@ -604,10 +1016,13 @@ export class WorkgroupEngine {
     })
   }
 
-  async executeGemini({ system, prompt, attachments = [], model, timeoutMs = 180_000 }) {
+  async executeGemini({ system, prompt, attachments = [], model, timeoutMs = 180_000, onDelta }) {
     const selectedModel = typeof model === 'string' && model.trim() !== '' ? model.trim() : this.geminiModel()
     if (typeof this.geminiRequest === 'function') {
-      return await this.geminiRequest({ system, prompt, attachments, model: selectedModel, timeoutMs })
+      return await this.geminiRequest({
+        system, prompt, attachments, model: selectedModel, timeoutMs,
+        ...(typeof onDelta === 'function' ? { stream: true, onDelta } : {}),
+      })
     }
     const apiKey = await this.resolveGeminiKey()
     if (apiKey === null) throw new WorkgroupError('workgroup/gemini-key', 'Gemini 尚未配置 API Key')
@@ -619,6 +1034,7 @@ export class WorkgroupEngine {
       attachments,
       proxyUrl: resolveSystemProxy(),
       timeoutMs,
+      ...(typeof onDelta === 'function' ? { stream: true, onDelta } : {}),
     })
   }
 
@@ -845,7 +1261,8 @@ export class WorkgroupEngine {
       const titles = this.ctx.get('sessionTitle')
       const current = titles?.get?.(this.workerAgent.session)
       if (titles !== undefined && current?.source?.kind !== 'user') {
-        titles.rename(this.workerAgent.session, 'Codex 工作组领队')
+        const roomName = this.state.room.name === 'Codex 工作组' ? '' : ` · ${this.state.room.name}`
+        titles.rename(this.workerAgent.session, `Codex 工作组领队${roomName}`)
       }
     } catch (error) {
       this.diag(`worker title pin skipped: ${String(error)}`)
@@ -865,12 +1282,84 @@ export class WorkgroupEngine {
     return this.workerAgent
   }
 
+  onAssistantStream(payload) {
+    const worker = this.workerAgent
+    const agent = payload?.agent
+    const frame = payload?.frame
+    if (worker === null || agent === undefined || agent === null || agent.id !== worker.id || frame === undefined || frame === null) return
+    if (this.disposed) return
+    try {
+      if (!this.live.deepseek.active) {
+        this.live.deepseek = {
+          active: true, status: 'thinking', thinking: '', text: '', tools: [],
+          turn: frame.turn ?? null, step: frame.step ?? null, updatedAt: nowMs(),
+        }
+      }
+      const live = this.live.deepseek
+      if (frame.type === 'start') {
+        live.status = 'thinking'
+        live.text = ''
+        live.turn = frame.turn ?? live.turn
+        live.step = frame.step ?? live.step
+        live.attemptId = frame.attemptId ?? null
+        live.updatedAt = nowMs()
+        this.touchLive(true)
+        return
+      }
+      if (frame.type === 'chunk') {
+        const chunk = frame.chunk ?? {}
+        if (chunk.type === 'reasoning-delta' && typeof chunk.text === 'string' && chunk.text !== '') {
+          live.thinking += chunk.text
+          if (this.workerTurn !== null) this.workerTurn.thinking = (this.workerTurn.thinking ?? '') + chunk.text
+          live.status = 'thinking'
+        } else if (chunk.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text !== '') {
+          live.text += chunk.text
+          live.status = 'speaking'
+        } else if (chunk.type === 'tool-call-delta') {
+          live.status = 'tool'
+          const name = typeof chunk.name === 'string' && chunk.name !== '' ? chunk.name : ''
+          const id = typeof chunk.id === 'string' ? chunk.id : ''
+          if (name !== '' && id !== '' && !this.liveToolSeen.has(id)) {
+            this.liveToolSeen.add(id)
+            const label = name === 'workgroup_dispatch_codex' || name === 'workgroup_ask_gemini' ? `调用工具：${name}` : `调用工具：${name}`
+            live.tools.push(label)
+            if (live.tools.length > 16) live.tools.shift()
+          }
+        } else if (chunk.type === 'block-start') {
+          if (chunk.blockType === 'tool-call') live.status = 'tool'
+          else if (chunk.blockType === 'text') live.status = 'speaking'
+          else if (chunk.blockType === 'reasoning') live.status = 'thinking'
+        }
+        live.updatedAt = nowMs()
+        this.touchLive()
+        return
+      }
+      if (frame.type === 'end') {
+        live.updatedAt = nowMs()
+        this.touchLive(true)
+      }
+    } catch (error) {
+      this.diag(`assistant stream handling failed: ${String(error)}`)
+    }
+  }
+
   onSessionEvent(session, event) {
     const worker = this.workerAgent
     if (worker === null || session === null || session.id !== worker.id) return
     try {
       if (event.type === 'turn/start') {
-        this.workerTurn = { number: event.data.turn, text: '', tools: [], startedAt: nowMs() }
+        this.liveToolSeen = new Set()
+        this.workerTurn = { number: event.data.turn, text: '', thinking: '', tools: [], startedAt: nowMs() }
+        this.live.deepseek = {
+          active: true,
+          status: 'thinking',
+          thinking: '',
+          text: '',
+          tools: [],
+          turn: event.data.turn,
+          updatedAt: nowMs(),
+        }
+        this.touchLive(true)
         this.workerTurnContext = null
         this.workerError = null
         return
@@ -882,24 +1371,43 @@ export class WorkgroupEngine {
         return
       }
       if (event.type === 'assistant/message') {
-        const text = contentText(event.data?.message?.content)
+        const content = event.data?.message?.content
+        const reasoning = contentReasoning(content)
+        if (reasoning !== '') {
+          if (this.workerTurn === null) this.workerTurn = { number: event.data?.turn, text: '', thinking: '', tools: [], startedAt: nowMs() }
+          if (this.workerTurn.thinking.trim() === '') this.workerTurn.thinking = reasoning
+        }
+        const text = contentText(content)
         if (text.trim() !== '') {
-          if (this.workerTurn === null) this.workerTurn = { number: event.data?.turn, text: '', tools: [], startedAt: nowMs() }
+          if (this.workerTurn === null) this.workerTurn = { number: event.data?.turn, text: '', thinking: '', tools: [], startedAt: nowMs() }
           this.workerTurn.text = text
         }
         return
       }
       if (event.type === 'tool/call') {
-        if (this.workerTurn === null) this.workerTurn = { number: event.data?.turn, text: '', tools: [], startedAt: nowMs() }
-        this.workerTurn.tools.push(summarizeToolCall(String(event.data?.name ?? 'tool'), String(event.data?.arguments ?? '')))
+        if (this.workerTurn === null) this.workerTurn = { number: event.data?.turn, text: '', thinking: '', tools: [], startedAt: nowMs() }
+        const summary = summarizeToolCall(String(event.data?.name ?? 'tool'), String(event.data?.arguments ?? ''))
+        this.workerTurn.tools.push(summary)
         if (this.workerTurn.tools.length > 60) this.workerTurn.tools.shift()
+        if (this.live.deepseek.active) {
+          this.live.deepseek.tools.push(summary)
+          if (this.live.deepseek.tools.length > 16) this.live.deepseek.tools.shift()
+          this.live.deepseek.status = 'tool'
+          this.live.deepseek.updatedAt = nowMs()
+          this.touchLive()
+        }
         return
       }
       if (event.type === 'turn/end') {
         const turn = this.workerTurn
         const context = this.workerTurnContext
+        if (turn !== null && turn.thinking.trim() === '' && this.live.deepseek.active) {
+          turn.thinking = this.live.deepseek.thinking
+        }
         this.workerTurn = null
         this.workerTurnContext = null
+        this.live.deepseek = { active: false, status: 'idle', thinking: '', text: '', tools: [], updatedAt: nowMs() }
+        this.touchLive(true)
         if (this.disposed) return
         this.completeWorkerTurn(turn, context, event.data?.reason)
       }
@@ -912,9 +1420,11 @@ export class WorkgroupEngine {
     const raw = turn?.text ?? ''
     const text = markerless(raw)
     const tools = Array.isArray(turn?.tools) ? turn.tools : []
+    const thinking = typeof turn?.thinking === 'string' ? turn.thinking.trim() : ''
     if (text !== '') {
       const meta = {}
       if (tools.length > 0) meta.process = tools.slice(-24)
+      if (thinking !== '') meta.thinking = clip(thinking, 12_000)
       if (context?.kind === 'review' && context.taskId) meta.reviewTaskId = context.taskId
       this.addMessage({
         author: 'deepseek',
@@ -1065,6 +1575,7 @@ export class WorkgroupEngine {
     const workspace = this.state.room.workspace
     const task = this.enqueueGeminiTask(async () => {
       if (this.disposed || this.isMessageRecalled(sourceId)) return
+      this.geminiLiveStart()
       try {
         const prompt = buildGeminiUserPrompt({
           text,
@@ -1077,6 +1588,7 @@ export class WorkgroupEngine {
           prompt,
           attachments: this.geminiAttachmentPayloads(attachments),
           timeoutMs: 240_000,
+          onDelta: (delta) => this.geminiLiveDelta(delta),
         })
         if (this.disposed || this.isMessageRecalled(sourceId)) return
         this.geminiError = null
@@ -1089,6 +1601,7 @@ export class WorkgroupEngine {
             durationMs: result.durationMs ?? null,
             source: 'direct',
             userMessageId: sourceId,
+            ...(typeof result.thinking === 'string' && result.thinking.trim() !== '' ? { thinking: clip(result.thinking, 12_000) } : {}),
           },
         })
         this.diag(`gemini replied (${reply.id}) model=${result.model ?? this.geminiModel()}`)
@@ -1098,6 +1611,7 @@ export class WorkgroupEngine {
         this.addSystemError(`Gemini 分析失败：${this.geminiError}`)
         this.diag(`gemini direct failed: ${this.errorText(error)}`)
       } finally {
+        this.geminiLiveEnd()
         this.persistNow()
       }
     })
@@ -1110,6 +1624,7 @@ export class WorkgroupEngine {
     const workspace = this.state.room.workspace
     const task = this.enqueueGeminiTask(async () => {
       if (this.disposed) return
+      this.geminiLiveStart()
       try {
         let transcript = ''
         try { transcript = await fs.promises.readFile(entry.transcriptPath, 'utf8') } catch { transcript = '' }
@@ -1124,6 +1639,7 @@ export class WorkgroupEngine {
           prompt,
           attachments: [],
           timeoutMs: 300_000,
+          onDelta: (delta) => this.geminiLiveDelta(delta),
         })
         if (this.disposed) return
         this.geminiError = null
@@ -1136,6 +1652,7 @@ export class WorkgroupEngine {
             durationMs: result.durationMs ?? null,
             contextId: entry.id,
             handoff: true,
+            ...(typeof result.thinking === 'string' && result.thinking.trim() !== '' ? { thinking: clip(result.thinking, 12_000) } : {}),
           },
         })
         this.diag(`gemini handoff replied for context ${entry.id}`)
@@ -1145,6 +1662,7 @@ export class WorkgroupEngine {
         this.addSystemError(`Gemini 历史对话交接失败：${this.geminiError}`)
         this.diag(`gemini handoff failed: ${this.errorText(error)}`)
       } finally {
+        this.geminiLiveEnd()
         this.persistNow()
       }
     })
@@ -1182,11 +1700,14 @@ export class WorkgroupEngine {
     })
     try {
       const result = await this.enqueueGeminiTask(async () => {
+        this.geminiLiveStart()
+        try {
         const answer = await this.executeGemini({
           system: GEMINI_ROLE_PROMPT,
           prompt,
           attachments: this.geminiAttachmentPayloads(attachments),
           timeoutMs: 240_000,
+          onDelta: (delta) => this.geminiLiveDelta(delta),
         })
         this.geminiError = null
         this.addMessage({
@@ -1197,10 +1718,14 @@ export class WorkgroupEngine {
             model: answer.model ?? this.geminiModel(),
             durationMs: answer.durationMs ?? null,
             askedByLead: true,
+            ...(typeof answer.thinking === 'string' && answer.thinking.trim() !== '' ? { thinking: clip(answer.thinking, 12_000) } : {}),
             ...(attachments.length > 0 ? { attachments: attachments.map(publicAttachment) } : {}),
           },
         })
         return answer
+        } finally {
+          this.geminiLiveEnd()
+        }
       })
       this.persistNow()
       return result
@@ -1262,6 +1787,7 @@ export class WorkgroupEngine {
       title: cleanTitle(title || body),
       body: String(body),
       source,
+      sessionId: this.state.room.id,
       parentTaskId: parentTaskId ?? null,
       rootTaskId: rootTaskId ?? taskId,
       round: Number.isFinite(round) ? round : 0,
@@ -1912,7 +2438,7 @@ export class WorkgroupEngine {
       task.cancelRequested = true
       this.running.cancelRequested = true
       try { this.running.controller.abort() } catch { /* ignore */ }
-      this.addSystemStatus(`已请求取消 Codex 任务 #${task.id.replace(/^task-/, '')}…`, task.id)
+      this.addSystemStatus(`已请求取消 Codex 任务 #${task.id.replace(/^task-/, '')}…`, task.id, task.sessionId)
       this.bump()
       this.queueSave()
       return this.publicState()
@@ -1922,7 +2448,7 @@ export class WorkgroupEngine {
       task.resumeAt = null
       task.error = '已取消'
       task.finishedAt = nowMs()
-      this.addSystemStatus(`已取消任务 #${task.id.replace(/^task-/, '')}「${task.title}」`, task.id)
+      this.addSystemStatus(`已取消任务 #${task.id.replace(/^task-/, '')}「${task.title}」`, task.id, task.sessionId)
       this.bump()
       this.persistNow()
       this.schedulePump()
@@ -1944,7 +2470,7 @@ export class WorkgroupEngine {
     task.cancelRequested = false
     task.timeoutKind = null
     task.processLog.push('用户要求重新排队。')
-    this.addSystemStatus(`任务 #${task.id.replace(/^task-/, '')} 已重新排队。`, task.id)
+    this.addSystemStatus(`任务 #${task.id.replace(/^task-/, '')} 已重新排队。`, task.id, task.sessionId)
     this.bump()
     this.persistNow()
     this.schedulePump()
@@ -1992,8 +2518,11 @@ export class WorkgroupEngine {
 
   async startTask(task) {
     if (this.running !== null || this.disposed) return
+    const taskSession = this.findSession(task.sessionId)
+    const workspace = taskSession?.room.workspace ?? this.state.room.workspace
+    const taskContexts = taskSession?.contexts ?? this.state.contexts
     const controller = new AbortController()
-    const record = { taskId: task.id, controller, child: null, cancelRequested: false, startedAt: nowMs() }
+    const record = { taskId: task.id, sessionId: task.sessionId, controller, child: null, cancelRequested: false, startedAt: nowMs() }
     this.running = record
     task.status = 'running'
     task.startedAt = nowMs()
@@ -2043,8 +2572,15 @@ export class WorkgroupEngine {
       kind: 'status',
       text: `开始处理任务 #${task.id.replace(/^task-/, '')}「${task.title}」…${modelTag}`,
       meta: { taskId: task.id },
-    })
+    }, task.sessionId)
     task.progress = '启动 Codex'
+    if (task.sessionId === this.state.room.id) {
+      this.live.codex = {
+        active: true, taskId: task.id, title: task.title, progress: '启动 Codex',
+        thinking: '', tools: [], updatedAt: nowMs(),
+      }
+      this.touchLive(true)
+    }
     this.bump()
     this.persistNow()
 
@@ -2054,14 +2590,14 @@ export class WorkgroupEngine {
     try {
       result = await runCodex({
         executable,
-        cwd: this.state.room.workspace,
+        cwd: workspace,
         prompt: buildCodexPrompt({
           task,
-          workspace: this.state.room.workspace,
+          workspace,
           roundNote: task.roundNote ?? undefined,
           contexts: task.contextId !== null && task.contextId !== undefined
-            ? this.state.contexts.filter(item => item.id !== task.contextId)
-            : this.state.contexts,
+            ? taskContexts.filter(item => item.id !== task.contextId)
+            : taskContexts,
         }),
         sandboxMode: task.sandboxMode ?? this.state.settings.codexSandbox,
         model: selectedModel || undefined,
@@ -2088,18 +2624,49 @@ export class WorkgroupEngine {
     if (this.running !== record || this.disposed) return
     const task = this.findTask(record.taskId)
     if (task === undefined) return
+    const active = task.sessionId === this.state.room.id
+    if (active && this.live.codex.taskId !== task.id) {
+      this.live.codex = {
+        active: true, taskId: task.id, title: task.title, progress: task.progress ?? '',
+        thinking: '', tools: [], updatedAt: nowMs(),
+      }
+    }
     if (update.kind === 'progress' && typeof update.text === 'string') {
       task.progress = update.text
+      if (active) {
+        this.live.codex.active = true
+        this.live.codex.progress = update.text
+        this.live.codex.updatedAt = nowMs()
+        this.touchLive()
+      }
       this.queueSave()
     } else if (update.kind === 'process' && typeof update.text === 'string') {
       if (!Array.isArray(task.processLog)) task.processLog = []
       if (task.processLog.length < 80) task.processLog.push(update.text)
+      if (active) {
+        this.live.codex.tools = task.processLog.slice(-16)
+        this.live.codex.updatedAt = nowMs()
+        this.touchLive()
+      }
+      this.queueSave()
+    } else if (update.kind === 'thinking' && typeof update.text === 'string' && update.text.trim() !== '') {
+      if (active) {
+        this.live.codex.active = true
+        this.live.codex.thinking = clip(`${this.live.codex.thinking}${this.live.codex.thinking === '' ? '' : '\n\n'}${update.text}`, 12_000)
+        this.live.codex.updatedAt = nowMs()
+        this.touchLive()
+      }
       this.queueSave()
     }
   }
 
   completeCodexRun(task, result) {
     const doneAt = nowMs()
+    const active = task.sessionId === this.state.room.id
+    if (active && this.live.codex.taskId === task.id) {
+      this.live.codex = { active: false, taskId: null, title: '', progress: '', thinking: '', tools: [], updatedAt: doneAt }
+      this.touchLive(true)
+    }
     task.progress = ''
     task.logPath = result.logPath ?? task.logPath
     task.threadId = result.threadId ?? null
@@ -2140,13 +2707,21 @@ export class WorkgroupEngine {
         attempts: task.attempts,
         process: task.processLog.slice(-30),
         logPath: task.logPath,
+        ...(typeof result.thinking === 'string' && result.thinking.trim() !== '' ? { thinking: clip(result.thinking, 12_000) } : {}),
         ...(task.round > 0 ? { round: task.round } : {}),
       },
-    })
+    }, task.sessionId)
     const autoReview = this.state.settings.autoReview && task.kind !== 'handoff'
     if (autoReview) {
-      task.autoReviewRequestedAt = nowMs()
-      this.forceReviewText(task, result, task.round, this.state.settings.maxAutoReviewRounds)
+      if (active) {
+        task.autoReviewRequestedAt = nowMs()
+        this.forceReviewText(task, result, task.round, this.state.settings.maxAutoReviewRounds)
+      } else {
+        // Background conversation: keep the result; run the review when the
+        // user switches back (the single lead worker belongs to the active one).
+        task.autoReviewPending = true
+        this.diag(`deferred auto-review for ${task.id} (session ${task.sessionId})`)
+      }
     }
     this.bump()
     this.persistNow()
@@ -2159,7 +2734,7 @@ export class WorkgroupEngine {
     task.finishedAt = nowMs()
     task.durationMs = durationMs
     task.error = clip(message, 4000)
-    this.addSystemError(`${label}：任务 #${task.id.replace(/^task-/, '')}「${task.title}」\n${clip(message, 1600)}`, task.id)
+    this.addSystemError(`${label}：任务 #${task.id.replace(/^task-/, '')}「${task.title}」\n${clip(message, 1600)}`, task.id, task.sessionId)
     this.bump()
     this.persistNow()
     this.schedulePump()
@@ -2172,6 +2747,12 @@ export class WorkgroupEngine {
    */
   notifyLeadOfTimeout(task, result, errorText) {
     if (!this.state.settings.autoReview || task.kind === 'handoff' || this.disposed) return
+    if (task.sessionId !== this.state.room.id) {
+      task.timeoutNoticePending = true
+      this.persistNow()
+      this.diag(`deferred timeout notice for ${task.id} (session ${task.sessionId})`)
+      return
+    }
     const prompt = buildTimeoutPrompt({
       task,
       errorText,
@@ -2193,7 +2774,7 @@ export class WorkgroupEngine {
     task.resumeAt = null
     task.error = '已取消'
     task.cancelRequested = false
-    this.addSystemStatus(`Codex 任务 #${task.id.replace(/^task-/, '')} 已取消。`, task.id)
+    this.addSystemStatus(`Codex 任务 #${task.id.replace(/^task-/, '')} 已取消。`, task.id, task.sessionId)
     this.bump()
     this.persistNow()
     this.schedulePump()
@@ -2269,7 +2850,7 @@ export class WorkgroupEngine {
     const text = fallback
       ? `Codex 额度已用完，没有解析到明确的恢复时间，将在 ${time} 左右自动再试。${autoResume ? '' : '自动续跑当前已关闭。'}`
       : `Codex 额度已用完，预计 ${time} 恢复。${autoResume ? '到时会自动继续等待中的任务。' : '自动续跑当前已关闭；恢复后可在任务列表中手动继续。'}`
-    this.addSystemStatus(text, task.id)
+    this.addSystemStatus(text, task.id, task.sessionId)
     this.diag(`quota limit on ${task.id}: retryAt=${new Date(retryAt).toISOString()} fallback=${String(fallback)} reset=${String(detected?.raw)}`)
     this.bump()
     this.persistNow()
@@ -2281,10 +2862,12 @@ export class WorkgroupEngine {
     const now = nowMs()
     let changed = false
     let message = null
+    let messageSession = null
     if (this.state.quota.limitedUntil !== null && this.state.quota.limitedUntil <= now) {
       const waiting = this.state.tasks.filter(task => task.status === 'waiting_quota')
       this.clearQuota(this.state.settings.autoResume)
       if (waiting.length > 0) {
+        messageSession = waiting[0].sessionId
         message = this.state.settings.autoResume
           ? 'Codex 额度窗口已恢复，继续处理等待中的任务。'
           : 'Codex 额度窗口已恢复。自动续跑当前已关闭，等待中的任务可在任务列表里手动继续。'
@@ -2302,7 +2885,7 @@ export class WorkgroupEngine {
       }
     }
     if (changed) {
-      if (message !== null) this.addSystemStatus(message)
+      if (message !== null) this.addSystemStatus(message, undefined, messageSession)
       this.bump()
       this.persistNow()
     }
@@ -2347,14 +2930,19 @@ export class WorkgroupEngine {
         : this.workerAgent.inbox.nextTurn.length + this.workerAgent.inbox.nextStep.length
     } catch { workerQueued = 0 }
     const codexLimited = this.quotaActive(now)
-    const activeTask = this.running === null ? null : this.findTask(this.running.taskId) ?? null
-    const queuedCount = this.state.tasks.filter(task => ['queued', 'waiting_quota'].includes(task.status)).length
-    const waitingCount = this.state.tasks.filter(task => task.status === 'waiting_quota').length
+    const runningTask = this.running === null ? null : this.findTask(this.running.taskId) ?? null
+    const activeTask = runningTask !== null && runningTask.sessionId === this.state.room.id ? runningTask : null
+    const sessionTasks = this.state.tasks.filter(task => task.sessionId === this.state.room.id)
+    const queuedCount = sessionTasks.filter(task => ['queued', 'waiting_quota'].includes(task.status)).length
+    const waitingCount = sessionTasks.filter(task => task.status === 'waiting_quota').length
     const leadSelection = this.currentLeadSelection()
     const codexSelection = this.codexState()
     return {
       revision: this.state.revision,
+      activeSessionId: this.state.room.id,
+      sessions: this.sessionSummaries(),
       room: {
+        id: this.state.room.id,
         name: this.state.room.name,
         workspace: this.state.room.workspace,
         createdAt: this.state.room.createdAt,
@@ -2408,6 +2996,7 @@ export class WorkgroupEngine {
         codex: {
           status: this.running !== null ? 'working' : (codexLimited ? 'limited' : 'idle'),
           activeTaskId: activeTask?.id ?? null,
+          backgroundTaskId: runningTask !== null && activeTask === null ? runningTask.id : null,
           queued: queuedCount,
           waiting: waitingCount,
           limitedUntil: codexLimited ? this.state.quota.limitedUntil : null,
@@ -2420,7 +3009,7 @@ export class WorkgroupEngine {
         gemini: this.geminiMember(),
       },
       messages: this.state.messages.slice(-300),
-      tasks: this.state.tasks.slice(-40).map(task => this.publicTask(task)),
+      tasks: sessionTasks.slice(-40).map(task => this.publicTask(task)),
       contexts: this.state.contexts.map(context => ({
         id: context.id,
         source: context.source,
@@ -2444,6 +3033,7 @@ export class WorkgroupEngine {
         workerTools: this.workerToolNames,
         busy: this.running !== null,
       },
+      live: publicLiveState(this.live),
     }
   }
 
@@ -2456,6 +3046,9 @@ export class WorkgroupEngine {
     const gemini = state.members.gemini
     const lines = []
     lines.push(`Codex 工作组「${state.room.name}」`)
+    if (state.sessions.length > 1) {
+      lines.push(`会话：当前「${state.room.name}」，共 ${state.sessions.length} 个（切换会话时 Codex 后台任务会继续运行，结果写入原会话）。`)
+    }
     lines.push(`工作目录：${state.room.workspace}`)
     lines.push(`DeepSeek 领队：${deepseek.status}${deepseek.error ? `（${deepseek.error}）` : ''}，队列 ${deepseek.queued}，模型 ${deepseek.provider}/${deepseek.model}${deepseek.reasoningEffort ? `（思考强度 ${effortLabel(deepseek.reasoningEffort)}）` : ''}`)
     lines.push(`Codex：${codex.status}${codex.activeTaskId ? `，正在处理 ${codex.activeTaskId}` : ''}，等待/排队 ${codex.queued}${state.quota.limited ? `，额度预计 ${state.quota.resetLabel} 恢复` : ''}${codex.model ? `，模型 ${codex.model}${codex.reasoningEffort ? `（${effortLabel(codex.reasoningEffort)}）` : ''}` : ''}`)
@@ -2497,6 +3090,14 @@ export class WorkgroupEngine {
         return this.sendUserMessage(args.text, 'window', { attachments: args.attachments })
       case 'recallMessage':
         return this.recallMessage(args.messageId)
+      case 'sessionCreate':
+        return await this.createSession(args)
+      case 'sessionSwitch':
+        return await this.switchSession(args.sessionId)
+      case 'sessionRename':
+        return this.renameSession(args.name, args.sessionId)
+      case 'sessionDelete':
+        return await this.deleteSession(args.sessionId)
       case 'setGeminiKey':
         return this.setGeminiKey(args.apiKey)
       case 'clearGeminiKey':

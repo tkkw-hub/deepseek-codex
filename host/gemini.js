@@ -3,8 +3,9 @@
  *
  * Gemini is a multimodal / long-context analyst rather than a local
  * tool-using agent: requests go straight to Google's `generateContent`
- * endpoint with the user's AI Studio API key. The key must never appear in
- * process arguments or diagnostics. We therefore invoke `curl.exe` with:
+ * (or `streamGenerateContent?alt=sse`) endpoint with the user's AI Studio
+ * API key. The key must never appear in process arguments or diagnostics.
+ * We therefore invoke `curl.exe` with:
  *
  *   - a temporary curl config file (mode 600) holding the API-key header and
  *     the optional proxy setting;
@@ -14,10 +15,15 @@
  * call settles (success, error, timeout or abort). Nothing in this module logs
  * or returns the API key, and error details are redacted defensively.
  *
+ * Thinking summaries (`parts[].thought === true` / `thought: true` SSE
+ * deltas) are collected into a separate `thinking` string. Streaming is
+ * opt-in (`stream: true` or an `onDelta` callback); the final result shape is
+ * always `{ text, thinking, model, usage, finishReason }`.
+ *
  * Public exports:
  *   GEMINI_MODELS, GEMINI_MODEL_IDS, DEFAULT_GEMINI_MODEL,
  *   DEFAULT_GEMINI_TIMEOUT_MS, MAX_INLINE_MEDIA_BYTES,
- *   generateGemini(options) -> { text, model, usage, finishReason },
+ *   generateGemini(options) -> { text, thinking, model, usage, finishReason },
  *   resolveSystemProxy(), GeminiError.
  */
 
@@ -26,6 +32,7 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 
 export const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta'
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash'
@@ -40,6 +47,10 @@ const MAX_CURL_STDERR_BYTES = 512 * 1024
 const MAX_TEXT_READ_BYTES = 256 * 1024
 const MAX_ERROR_DETAIL_CHARS = 900
 const HTTP_STATUS_MARKER = '\n__WG_HTTP_STATUS__:'
+const NON_STREAM_METHOD = 'generateContent'
+const STREAM_METHOD = 'streamGenerateContent'
+const STREAM_QUERY = '?alt=sse'
+const THINKING_CONFIG_ERROR_RE = /thinking|thought|generationConfig|generation_config/i
 const CURL_PATH_ENV = 'WORKGROUP_CURL_PATH'
 const PROXY_ENV_KEYS = ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy']
 const PROXY_ENV_KEYS_TO_STRIP = [...PROXY_ENV_KEYS, 'NO_PROXY', 'no_proxy']
@@ -578,6 +589,8 @@ function curlArgs({ configPath, bodyPath, url, timeoutMs }) {
     '-q',
     '--silent',
     '--show-error',
+    // Stream stdout as it arrives; SSE deltas must reach onDelta promptly.
+    '--no-buffer',
     '--max-time', String(seconds),
     '--connect-timeout', String(connectSeconds),
     '--config', configPath,
@@ -609,9 +622,11 @@ function spawnErrorMessage(error) {
 /**
  * Run curl and resolve with its exit code and captured output. Abort, timeout
  * and oversized output are converted into typed errors here; HTTP/API errors
- * are interpreted by the caller.
+ * are interpreted by the caller. `onStdoutChunk` (optional) receives raw
+ * stdout chunks as they arrive and may throw to abort the transfer; the thrown
+ * error becomes the promise rejection so streaming parsers can stop early.
  */
-function runCurlProcess({ curlPath, args, timeoutMs, signal }) {
+function runCurlProcess({ curlPath, args, timeoutMs, signal, onStdoutChunk }) {
   return new Promise((resolve, reject) => {
     if (signal !== undefined && signal !== null && signal.aborted) {
       reject(abortError())
@@ -635,6 +650,7 @@ function runCurlProcess({ curlPath, args, timeoutMs, signal }) {
     let timedOut = false
     let tooLarge = false
     let spawnFailure = null
+    let callbackError = null
     let stdoutBytes = 0
     let stderrBytes = 0
     const stdoutChunks = []
@@ -691,6 +707,15 @@ function runCurlProcess({ curlPath, args, timeoutMs, signal }) {
         return
       }
       stdoutChunks.push(chunk)
+      if (typeof onStdoutChunk === 'function' && callbackError === null) {
+        try {
+          onStdoutChunk(chunk)
+        } catch (error) {
+          callbackError = error instanceof Error ? error : new GeminiError('gemini/stream', String(error))
+          killChild()
+          armFallback(() => callbackError)
+        }
+      }
     })
     child.stderr.on('data', (chunk) => {
       if (stderrBytes >= MAX_CURL_STDERR_BYTES) return
@@ -709,6 +734,10 @@ function runCurlProcess({ curlPath, args, timeoutMs, signal }) {
       }
       if (timedOut) {
         settle(reject, timeoutError(timeoutMs))
+        return
+      }
+      if (callbackError !== null) {
+        settle(reject, callbackError)
         return
       }
       if (tooLarge) {
@@ -894,27 +923,34 @@ function parseGenerateContentResponse({ status, bodyText, model, apiKey }) {
   const content = candidate.content !== null && typeof candidate.content === 'object' ? candidate.content : null
   const parts = content !== null && Array.isArray(content.parts) ? content.parts : []
   let text = ''
+  let thinking = ''
   for (const part of parts) {
     if (part === null || typeof part !== 'object') continue
-    // Thinking models may include thought summaries; do not surface them as
-    // the final answer.
-    if (part.thought === true) continue
-    if (typeof part.text === 'string') text += part.text
+    if (typeof part.text !== 'string') continue
+    // Thought summaries are kept separate from the final answer.
+    if (part.thought === true) {
+      thinking += part.text
+      continue
+    }
+    text += part.text
   }
   if (text.trim() === '') {
     const suffix = finishReason === null ? '' : `（finishReason=${clipText(finishReason, 80)}）`
-    throw new GeminiError('gemini/empty', `Gemini 未返回任何文本内容${suffix}。请稍后重试或调整输入。`, { status })
+    const error = new GeminiError('gemini/empty', `Gemini 未返回任何文本内容${suffix}。请稍后重试或调整输入。`, { status })
+    if (thinking !== '') error.partialThinking = thinking
+    throw error
   }
 
   return {
     text,
+    thinking,
     model,
     usage: normalizeUsage(payload.usageMetadata ?? payload.usage_metadata ?? null),
     finishReason,
   }
 }
 
-function buildEndpoint(baseUrl, model) {
+function buildEndpoint(baseUrl, model, { stream = false } = {}) {
   const base = typeof baseUrl === 'string' && baseUrl.trim() !== '' ? baseUrl.trim() : GEMINI_API_BASE
   let parsed
   try {
@@ -926,8 +962,11 @@ function buildEndpoint(baseUrl, model) {
     throw new GeminiError('gemini/config', 'Gemini API 地址必须是 http(s) URL。')
   }
   const trimmed = base.replace(/\/+$/, '')
-  if (trimmed.endsWith('/models')) return `${trimmed}/${encodeURIComponent(model)}:generateContent`
-  return `${trimmed}/models/${encodeURIComponent(model)}:generateContent`
+  const method = stream ? STREAM_METHOD : NON_STREAM_METHOD
+  const suffix = stream ? STREAM_QUERY : ''
+  const encoded = encodeURIComponent(model)
+  if (trimmed.endsWith('/models')) return `${trimmed}/${encoded}:${method}${suffix}`
+  return `${trimmed}/models/${encoded}:${method}${suffix}`
 }
 
 function normalizeModel(model) {
@@ -956,10 +995,474 @@ function normalizeTimeout(timeoutMs) {
 }
 
 // ---------------------------------------------------------------------------
+// Request bodies, SSE parsing and stream fallback
+
+function buildRequestBody({ parts, system, includeThinking }) {
+  const body = {
+    contents: [{ role: 'user', parts }],
+    ...(system === '' ? {} : { system_instruction: { parts: [{ text: system }] } }),
+  }
+  if (includeThinking) {
+    // REST placement supported by Gemini thinking-capable models. Routes that
+    // reject it are retried once without this block (see isThinkingConfigError).
+    body.generationConfig = { thinkingConfig: { includeThoughts: true } }
+  }
+  return body
+}
+
+function serializeRequestBody({ parts, system, includeThinking }) {
+  const bodyText = JSON.stringify(buildRequestBody({ parts, system, includeThinking }))
+  const bodyBytes = Buffer.byteLength(bodyText, 'utf8')
+  if (bodyBytes > MAX_REQUEST_BODY_BYTES) {
+    throw new GeminiError(
+      'gemini/request-too-large',
+      `Gemini 请求体约 ${formatSize(bodyBytes)}，超过内联请求 ${formatSize(MAX_REQUEST_BODY_BYTES)} 上限。请减少或压缩图片、视频、音频、PDF 附件后重试。`,
+    )
+  }
+  return bodyText
+}
+
+function isThinkingConfigError(error) {
+  if (!(error instanceof GeminiError)) return false
+  if (error.status !== 400 && error.status !== 422) return false
+  return THINKING_CONFIG_ERROR_RE.test(`${error.message} ${error.apiStatus ?? ''}`)
+}
+
+function createStreamState() {
+  return {
+    events: 0,
+    text: '',
+    thinking: '',
+    finishReason: null,
+    usageRaw: null,
+  }
+}
+
+/** Invoke the optional delta callback without ever letting it break the stream. */
+function emitDelta(onDelta, kind, text) {
+  if (typeof onDelta !== 'function' || typeof text !== 'string' || text === '') return
+  try {
+    const maybePromise = onDelta({ kind, text })
+    if (maybePromise !== null && maybePromise !== undefined && typeof maybePromise.then === 'function') {
+      maybePromise.then(undefined, () => {})
+    }
+  } catch {
+    // Callback UI/state errors must not interrupt or fail the Gemini request.
+  }
+}
+
+function mergeUsage(state, raw) {
+  if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) return
+  state.usageRaw = state.usageRaw !== null && typeof state.usageRaw === 'object'
+    ? { ...state.usageRaw, ...raw }
+    : { ...raw }
+}
+
+/**
+ * Most Gemini SSE chunks carry incremental deltas, but some gateways/models
+ * send cumulative snapshots. Detect a cumulative snapshot when the new text
+ * starts with everything accumulated so far, and return only the new suffix
+ * so onDelta remains append-only. Exact duplicate snapshots emit nothing.
+ */
+function appendStreamText(current, chunk) {
+  if (chunk === '') return { next: current, delta: '' }
+  if (current !== '' && chunk === current) return { next: current, delta: '' }
+  if (current !== '' && chunk.startsWith(current)) {
+    return { next: chunk, delta: chunk.slice(current.length) }
+  }
+  return { next: current + chunk, delta: chunk }
+}
+
+function applyStreamEvent(event, state, { onDelta, apiKey, model, status }) {
+  if (event === null || event === undefined) return
+  if (Array.isArray(event)) {
+    for (const item of event) applyStreamEvent(item, state, { onDelta, apiKey, model, status })
+    return
+  }
+  if (typeof event !== 'object') return
+  state.events += 1
+  if (event.error !== null && event.error !== undefined && typeof event.error === 'object') {
+    // Some gateways move an API error into a 200 SSE stream.
+    const rawCode = event.error.code
+    const apiCode = Number.isFinite(rawCode) ? rawCode : Number.parseInt(String(rawCode ?? ''), 10)
+    const errorStatus = apiCode >= 400 && apiCode <= 599 ? apiCode : 500
+    throw httpError({ status: errorStatus, bodyText: JSON.stringify({ error: event.error }), model, apiKey })
+  }
+  const promptFeedback = event.promptFeedback !== null && typeof event.promptFeedback === 'object'
+    ? event.promptFeedback
+    : null
+  if (promptFeedback !== null && typeof promptFeedback.blockReason === 'string' && promptFeedback.blockReason !== '') {
+    throw new GeminiError(
+      'gemini/blocked',
+      `Gemini 因安全策略拦截了该请求（blockReason=${clipText(promptFeedback.blockReason, 80)}）。请调整输入内容后重试。`,
+      { status },
+    )
+  }
+  const candidates = Array.isArray(event.candidates) ? event.candidates : []
+  const candidate = candidates.length > 0 && candidates[0] !== null && typeof candidates[0] === 'object' ? candidates[0] : null
+  if (candidate !== null) {
+    const finishReason = typeof candidate.finishReason === 'string' && candidate.finishReason !== ''
+      ? candidate.finishReason
+      : null
+    if (finishReason !== null) {
+      state.finishReason = finishReason
+      if (BLOCKED_FINISH_REASONS.has(finishReason)) {
+        throw new GeminiError(
+          'gemini/blocked',
+          `Gemini 未生成回复：内容被安全策略拦截（finishReason=${clipText(finishReason, 80)}）。请调整输入内容后重试。`,
+          { status },
+        )
+      }
+    }
+    const content = candidate.content !== null && typeof candidate.content === 'object' ? candidate.content : null
+    const parts = content !== null && Array.isArray(content.parts) ? content.parts : []
+    for (const part of parts) {
+      if (part === null || typeof part !== 'object') continue
+      if (typeof part.text !== 'string' || part.text === '') continue
+      if (part.thought === true) {
+        const { next, delta } = appendStreamText(state.thinking, part.text)
+        state.thinking = next
+        emitDelta(onDelta, 'thought', delta)
+      } else {
+        const { next, delta } = appendStreamText(state.text, part.text)
+        state.text = next
+        emitDelta(onDelta, 'text', delta)
+      }
+    }
+  }
+  mergeUsage(state, event.usageMetadata ?? event.usage_metadata ?? null)
+}
+
+/**
+ * Minimal SSE (Server-Sent Events) consumer for Gemini `alt=sse` streams.
+ * Handles CRLF, multiple `data:` lines per event, single-line JSON events with
+ * or without blank-line separators, comments, and `[DONE]`. Throws a
+ * GeminiError on malformed event data; the caller decides whether the stream
+ * still counts as "no output" and may fall back.
+ */
+function createSseConsumer({ onEvent, apiKey }) {
+  let lineBuffer = ''
+  let dataLines = []
+  let done = false
+  let firstChunk = true
+
+  function dispatchData() {
+    if (dataLines.length === 0) return
+    const payload = dataLines.join('\n').trim()
+    dataLines = []
+    if (payload === '' || payload === '[DONE]') return
+    let event
+    try {
+      event = JSON.parse(payload)
+    } catch {
+      throw new GeminiError(
+        'gemini/stream-parse',
+        `Gemini 流式响应包含无法解析的 SSE 数据：${clipText(redactSecrets(payload, [apiKey]), 400)}`,
+      )
+    }
+    onEvent(event)
+  }
+
+  function acceptData(payload) {
+    const trimmed = payload.trim()
+    if (trimmed === '') return
+    if (trimmed === '[DONE]') {
+      dataLines = []
+      done = true
+      return
+    }
+    if (dataLines.length === 0) {
+      // Fast path: a complete JSON object on one data line. If it is a
+      // multi-line payload, keep accumulating instead.
+      try {
+        const event = JSON.parse(trimmed)
+        onEvent(event)
+        return
+      } catch { /* possibly the first line of a multi-line data payload */ }
+      dataLines.push(payload)
+      return
+    }
+    dataLines.push(payload)
+    try {
+      const event = JSON.parse(dataLines.join('\n').trim())
+      dataLines = []
+      onEvent(event)
+    } catch { /* wait for the remaining data lines / blank line */ }
+  }
+
+  function handleLine(rawLine) {
+    if (done) return
+    let line = rawLine
+    if (line.endsWith('\r')) line = line.slice(0, -1)
+    if (line === '') {
+      dispatchData()
+      return
+    }
+    if (line.startsWith(':')) return
+    if (!line.startsWith('data:')) return
+    let payload = line.slice(5)
+    if (payload.startsWith(' ')) payload = payload.slice(1)
+    acceptData(payload)
+  }
+
+  return {
+    push(text) {
+      if (done || typeof text !== 'string' || text === '') return
+      if (firstChunk) {
+        text = text.replace(/^\uFEFF/, '')
+        firstChunk = false
+      }
+      lineBuffer += text
+      for (;;) {
+        const index = lineBuffer.indexOf('\n')
+        if (index < 0) break
+        const line = lineBuffer.slice(0, index)
+        lineBuffer = lineBuffer.slice(index + 1)
+        handleLine(line)
+        if (done) break
+      }
+    },
+    end() {
+      if (done) return
+      if (lineBuffer !== '') {
+        const line = lineBuffer
+        lineBuffer = ''
+        handleLine(line)
+      }
+      if (!done) dispatchData()
+    },
+  }
+}
+
+function attachPartial(error, state) {
+  if (error === null || typeof error !== 'object') return error
+  if (state.text !== '') error.partialText = state.text
+  if (state.thinking !== '') error.partialThinking = state.thinking
+  if (state.text !== '' || state.thinking !== '') error.streamedPartial = true
+  return error
+}
+
+function streamInterruptedError(cause, state) {
+  const textChars = Array.from(state.text).length
+  const thoughtChars = Array.from(state.thinking).length
+  const parts = [`已收到部分正文 ${textChars} 字符`]
+  if (thoughtChars > 0) parts.push(`思考摘要 ${thoughtChars} 字符`)
+  const reason = cause instanceof Error ? cause.message : String(cause ?? '')
+  const message = `Gemini 流式响应中断：${parts.join('、')}后未能正常完成。${reason === '' ? '' : `原因：${clipText(reason, 500)}`}`
+  const wrapped = new GeminiError('gemini/stream-interrupted', message, {
+    status: cause instanceof GeminiError ? cause.status : null,
+    cause,
+  })
+  wrapped.partialText = state.text
+  if (state.thinking !== '') wrapped.partialThinking = state.thinking
+  wrapped.streamedPartial = true
+  return wrapped
+}
+
+/**
+ * Turn a failed stream attempt into a structured outcome.
+ * - Any received final answer text (plus abort/timeout/blocked) is fatal: chart
+ *   a clear error rather than silently replacing a partly-rendered answer.
+ * - With no final text yet (including thoughts-only), the caller may fall back
+ *   to a non-streaming request.
+ */
+function finalizeStreamFailure(rawError, state) {
+  const error = rawError instanceof Error ? rawError : new GeminiError('gemini/stream', String(rawError ?? '未知流式错误'))
+  const kind = error.name
+  const fatalKind = kind === 'AbortError' || kind === 'TimeoutError'
+    || (error instanceof GeminiError && error.code === 'gemini/blocked')
+  if (state.text !== '') {
+    if (fatalKind) {
+      attachPartial(error, state)
+      return { ok: false, fatal: true, error, state }
+    }
+    return { ok: false, fatal: true, error: streamInterruptedError(error, state), state }
+  }
+  attachPartial(error, state)
+  return { ok: false, fatal: fatalKind, error, state }
+}
+
+function writeBodyFile(bodyPath, bodyText) {
+  try {
+    fs.writeFileSync(bodyPath, bodyText, { encoding: 'utf8', mode: 0o600 })
+    try { fs.chmodSync(bodyPath, 0o600) } catch { /* Windows ignores POSIX modes */ }
+  } catch (error) {
+    throw new GeminiError('gemini/temp', `无法写入 Gemini 请求临时文件：${errorMessage(error)}`)
+  }
+}
+
+async function runCurlRequest({ curlPath, configPath, bodyPath, url, bodyText, timeoutMs, signal, onStdoutChunk }) {
+  writeBodyFile(bodyPath, bodyText)
+  const result = await runCurlProcess({
+    curlPath,
+    args: curlArgs({ configPath, bodyPath, url, timeoutMs }),
+    timeoutMs,
+    signal,
+    onStdoutChunk,
+  })
+  const { status, bodyText: responseText } = splitCurlOutput(result.stdout)
+  if (result.code === 28) throw timeoutError(timeoutMs)
+  return {
+    code: result.code,
+    signal: result.signal,
+    status,
+    responseText,
+    stderr: result.stderr,
+  }
+}
+
+async function performNonStreamAttempt(ctx, includeThinking) {
+  const outcome = await runCurlRequest({
+    curlPath: ctx.curlPath,
+    configPath: ctx.configPath,
+    bodyPath: ctx.bodyPath,
+    url: buildEndpoint(ctx.baseUrl, ctx.model, { stream: false }),
+    bodyText: ctx.bodyFor(includeThinking),
+    timeoutMs: ctx.timeoutMs,
+    signal: ctx.signal,
+  })
+  if (outcome.status === 0) {
+    throw curlFailureError(outcome, { proxy: ctx.proxy, apiKey: ctx.apiKey, timeoutMs: ctx.timeoutMs })
+  }
+  if (outcome.status < 200 || outcome.status >= 300) {
+    throw httpError({ status: outcome.status, bodyText: outcome.responseText, model: ctx.model, apiKey: ctx.apiKey })
+  }
+  if (outcome.code !== 0) {
+    throw curlFailureError(outcome, { proxy: ctx.proxy, apiKey: ctx.apiKey, timeoutMs: ctx.timeoutMs })
+  }
+  return parseGenerateContentResponse({ status: outcome.status, bodyText: outcome.responseText, model: ctx.model, apiKey: ctx.apiKey })
+}
+
+async function runNonStreamWithThinkingFallback(ctx, includeThinking) {
+  try {
+    return await performNonStreamAttempt(ctx, includeThinking)
+  } catch (error) {
+    if (includeThinking && isThinkingConfigError(error)) {
+      // "thinkingConfig" is not accepted by every model/gateway; retry once
+      // without it rather than failing the whole request.
+      return await performNonStreamAttempt(ctx, false)
+    }
+    throw error
+  }
+}
+
+/**
+ * Stream one Gemini response, parsing SSE incrementally. Never throws for
+ * ordinary stream failures: the returned outcome tells generateGemini whether
+ * to fall back to a non-streaming request.
+ */
+async function performStreamAttempt(ctx) {
+  const { apiKey, model, timeoutMs, onDelta } = ctx
+  const state = createStreamState()
+  const decoder = new StringDecoder('utf8')
+  const consumer = createSseConsumer({
+    apiKey,
+    onEvent: (event) => applyStreamEvent(event, state, { onDelta, apiKey, model, status: 200 }),
+  })
+  let outcome = null
+  let primaryError = null
+  try {
+    outcome = await runCurlRequest({
+      curlPath: ctx.curlPath,
+      configPath: ctx.configPath,
+      bodyPath: ctx.bodyPath,
+      url: buildEndpoint(ctx.baseUrl, model, { stream: true }),
+      bodyText: ctx.bodyFor(true),
+      timeoutMs,
+      signal: ctx.signal,
+      onStdoutChunk: (chunk) => consumer.push(decoder.write(chunk)),
+    })
+    try {
+      consumer.push(decoder.end())
+      consumer.end()
+    } catch (error) {
+      primaryError = error
+    }
+  } catch (error) {
+    primaryError = error
+    // Flush complete lines for the partial state, but never mask the primary
+    // transport/abort/parser error with a trailing-fragment parse error.
+    try {
+      consumer.push(decoder.end())
+      consumer.end()
+    } catch { /* primary error wins */ }
+  }
+  if (primaryError !== null) return finalizeStreamFailure(primaryError, state)
+  if (outcome === null) return finalizeStreamFailure(new GeminiError('gemini/stream', 'Gemini 流式请求未返回结果。'), state)
+
+  if (outcome.status === 0) {
+    return finalizeStreamFailure(
+      curlFailureError(outcome, { proxy: ctx.proxy, apiKey, timeoutMs }),
+      state,
+    )
+  }
+  if (outcome.status < 200 || outcome.status >= 300) {
+    return finalizeStreamFailure(
+      httpError({ status: outcome.status, bodyText: outcome.responseText, model, apiKey }),
+      state,
+    )
+  }
+  if (outcome.code !== 0) {
+    return finalizeStreamFailure(
+      curlFailureError(outcome, { proxy: ctx.proxy, apiKey, timeoutMs }),
+      state,
+    )
+  }
+
+  // Some proxies/mocks return plain JSON even when SSE was requested. Accept
+  // that as a single (or array of) response chunk(s).
+  if (state.events === 0 && state.text === '' && state.thinking === '') {
+    const raw = outcome.responseText.trim()
+    if (raw !== '') {
+      let payload
+      try {
+        payload = JSON.parse(raw)
+      } catch {
+        return finalizeStreamFailure(
+          new GeminiError('gemini/stream-parse', `Gemini 流式响应既不是 SSE 也不是合法 JSON：${responseSnippet(raw, apiKey)}`),
+          state,
+        )
+      }
+      try {
+        if (Array.isArray(payload)) {
+          for (const item of payload) applyStreamEvent(item, state, { onDelta, apiKey, model, status: outcome.status })
+        } else {
+          applyStreamEvent(payload, state, { onDelta, apiKey, model, status: outcome.status })
+        }
+      } catch (error) {
+        return finalizeStreamFailure(error, state)
+      }
+    }
+  }
+  if (state.events === 0 && state.text === '' && state.thinking === '') {
+    return finalizeStreamFailure(new GeminiError('gemini/stream-empty', 'Gemini 流式响应为空，未收到任何内容。'), state)
+  }
+  if (state.text.trim() === '') {
+    const suffix = state.finishReason === null ? '' : `（finishReason=${clipText(state.finishReason, 80)}）`
+    return finalizeStreamFailure(
+      new GeminiError('gemini/stream-empty', `Gemini 流式响应未返回正文内容${suffix}。`),
+      state,
+    )
+  }
+  return {
+    ok: true,
+    result: {
+      text: state.text,
+      thinking: state.thinking,
+      model,
+      usage: normalizeUsage(state.usageRaw),
+      finishReason: state.finishReason,
+    },
+    state,
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Main entry point
 
 /**
- * Call Gemini `generateContent` for one user turn.
+ * Call Gemini `generateContent` (or `streamGenerateContent?alt=sse`) for one
+ * user turn.
  *
  * @param {object} options
  * @param {string} options.apiKey - Google AI Studio API key. Never logged or
@@ -986,7 +1489,25 @@ function normalizeTimeout(timeoutMs) {
  * @param {string|string[]} [options.curlPath] - Optional curl executable (or
  *   `[executable, ...prefixArgs]`) for testing; defaults to `curl.exe` on
  *   Windows and `curl` elsewhere. `WORKGROUP_CURL_PATH` env is also honored.
- * @returns {Promise<{text: string, model: string, usage: object|null, finishReason: string|null}>}
+ * @param {boolean} [options.stream] - Use `streamGenerateContent?alt=sse` and
+ *   emit incremental `onDelta` events. Streaming is also enabled when
+ *   `onDelta` is provided and `stream` is not explicitly false.
+ * @param {(delta: {kind: 'thought'|'text', text: string}) => void} [options.onDelta]
+ *   Receives non-empty incremental thought/text deltas as SSE data arrives
+ *   (cumulative snapshots are normalized to their new suffix). Callback errors
+ *   are ignored. Not called for non-streaming requests or for the fallback
+ *   request after an early stream failure.
+ * @returns {Promise<{text: string, thinking: string, model: string, usage: object|null, finishReason: string|null}>}
+ *
+ * Streaming fallback: if the stream fails before any final answer text has
+ * arrived (transport/HTTP error, empty stream, malformed SSE, or thoughts only),
+ * a non-streaming `generateContent` request is attempted; when the stream error
+ * looks like a rejected `thinkingConfig`, that fallback omits the config. A
+ * stream that already emitted answer text throws `gemini/stream-interrupted`
+ * with `.partialText` / `.partialThinking` / `.cause` instead of falling back.
+ * Abort, timeout and blocked responses are never retried. `result.thinking` is
+ * authoritative even if `onDelta` already delivered thought deltas from a
+ * failed streaming attempt.
  */
 export async function generateGemini(options = {}) {
   throwIfAborted(options.signal)
@@ -1008,52 +1529,61 @@ export async function generateGemini(options = {}) {
   })
   throwIfAborted(options.signal)
 
-  const body = {
-    contents: [{ role: 'user', parts }],
-    ...(system === '' ? {} : { system_instruction: { parts: [{ text: system }] } }),
+  const bodyCache = new Map()
+  const bodyFor = (includeThinking) => {
+    const key = includeThinking ? 'thinking' : 'plain'
+    if (bodyCache.has(key)) return bodyCache.get(key)
+    const bodyText = serializeRequestBody({ parts, system, includeThinking })
+    bodyCache.set(key, bodyText)
+    return bodyText
   }
-  const bodyText = JSON.stringify(body)
-  const bodyBytes = Buffer.byteLength(bodyText, 'utf8')
-  if (bodyBytes > MAX_REQUEST_BODY_BYTES) {
-    throw new GeminiError(
-      'gemini/request-too-large',
-      `Gemini 请求体约 ${formatSize(bodyBytes)}，超过内联请求 ${formatSize(MAX_REQUEST_BODY_BYTES)} 上限。请减少或压缩图片、视频、音频、PDF 附件后重试。`,
-    )
-  }
-  const url = buildEndpoint(options.baseUrl, model)
+  // Validate the primary body (including thinkingConfig) before touching disk
+  // or the network; the plain fallback body is generated lazily only if needed.
+  bodyFor(true)
+
+  const onDelta = typeof options.onDelta === 'function' ? options.onDelta : null
+  const streamRequested = options.stream === true || (options.stream !== false && onDelta !== null)
+  const baseUrl = options.baseUrl
 
   let tempDir = null
   try {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), TEMP_DIR_PREFIX))
-    const configPath = path.join(tempDir, 'curl.conf')
-    const bodyPath = path.join(tempDir, 'request.json')
-    fs.writeFileSync(configPath, buildCurlConfig({ apiKey, proxy }), { encoding: 'utf8', mode: 0o600 })
-    fs.writeFileSync(bodyPath, bodyText, { encoding: 'utf8', mode: 0o600 })
     try {
-      fs.chmodSync(configPath, 0o600)
-      fs.chmodSync(bodyPath, 0o600)
-    } catch { /* Windows ignores POSIX modes; the private temp dir still isolates them */ }
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), TEMP_DIR_PREFIX))
+    } catch (error) {
+      throw new GeminiError('gemini/temp', `无法创建 Gemini 临时目录：${errorMessage(error)}`)
+    }
+    const curlConfigPath = path.join(tempDir, 'curl.conf')
+    const bodyPath = path.join(tempDir, 'request.json')
+    try {
+      fs.writeFileSync(curlConfigPath, buildCurlConfig({ apiKey, proxy }), { encoding: 'utf8', mode: 0o600 })
+      try { fs.chmodSync(curlConfigPath, 0o600) } catch { /* Windows ignores POSIX modes; the private temp dir still isolates it */ }
+    } catch (error) {
+      throw new GeminiError('gemini/temp', `无法写入 Gemini 临时配置文件：${errorMessage(error)}`)
+    }
 
-    const result = await runCurlProcess({
-      curlPath: options.curlPath,
-      args: curlArgs({ configPath, bodyPath, url, timeoutMs }),
+    const requestContext = {
+      apiKey,
+      model,
       timeoutMs,
+      proxy,
+      baseUrl,
+      curlPath: options.curlPath,
       signal: options.signal,
-    })
+      onDelta,
+      configPath: curlConfigPath,
+      bodyPath,
+      bodyFor,
+    }
 
-    const { status, bodyText: responseText } = splitCurlOutput(result.stdout)
-    if (result.code === 28) throw timeoutError(timeoutMs)
-    if (status === 0) {
-      throw curlFailureError(result, { proxy, apiKey, timeoutMs })
+    if (streamRequested) {
+      const attempt = await performStreamAttempt(requestContext)
+      if (attempt.ok) return attempt.result
+      if (attempt.fatal || attempt.state.text !== '') throw attempt.error
+      const streamError = attempt.error
+      const includeThinking = !isThinkingConfigError(streamError)
+      return await runNonStreamWithThinkingFallback(requestContext, includeThinking)
     }
-    if (status < 200 || status >= 300) {
-      throw httpError({ status, bodyText: responseText, model, apiKey })
-    }
-    if (result.code !== 0) {
-      // curl reports a transfer problem even though a status line arrived.
-      throw curlFailureError(result, { proxy, apiKey, timeoutMs })
-    }
-    return parseGenerateContentResponse({ status, bodyText: responseText, model, apiKey })
+    return await runNonStreamWithThinkingFallback(requestContext, true)
   } finally {
     if (tempDir !== null) {
       try { fs.rmSync(tempDir, { recursive: true, force: true }) } catch { /* best effort cleanup */ }

@@ -64,7 +64,7 @@ flowchart LR
 
 | 文件 | 职责 |
 | --- | --- |
-| `index.js` | 插件入口；注册 13 个 RPC 路由和 2 个上传/资源 HTTP 路由（`/api/workgroup/upload`、`/api/workgroup/asset`）；向符合条件的 Agent 附加桥接工具；监听 `agent/created`、`agent/disposed` 并周期扫描；启动/释放 engine |
+| `index.js` | 插件入口；注册 17 个 RPC 路由和 2 个上传/资源 HTTP 路由（`/api/workgroup/upload`、`/api/workgroup/asset`）；向符合条件的 Agent 附加桥接工具；监听 `agent/created`、`agent/disposed` 并周期扫描；启动/释放 engine |
 | `client.js` | React（通过 DSH 的 `react` 运行时）界面：侧栏布局、消息 markdown、过程展开、任务操作、模型卡片、导入卡片、设置、中英文词条和样式 |
 | `host/engine.js` | 核心状态机：房间消息、领队会话、Codex 队列、自动审查、额度、模型切换、上下文导入、RPC 分发、状态读写 |
 | `host/codex.js` | 定位 Codex CLI；`codex exec --json` 参数和进程管理；解析 JSONL 进度、最终文本、错误和额度；**活动感知超时**（硬上限 + 无输出看门狗）/中止/进程树清理 |
@@ -199,12 +199,29 @@ sequenceDiagram
 - 关闭自动续跑时，用户可在任务列表手动继续；`clearQuotaManually()` 会清除额度状态，并根据 `autoResume` 决定是否立即重新排队。
 - 限额状态来自工作组自己的 Codex 任务输出，不是 Codex 官方额度 API；在 Codex Desktop 里单独耗尽额度，要到下一次工作组运行 Codex 时才会被识别。
 
+## 多会话与实时思维链
+
+### 会话模型
+
+- 活动会话 = 顶层 `state.room/messages/contexts/nextSeq`；非活动会话 = `state.sessions[]` 快照。`room.id` 是会话 ID（旧状态为 `main`，新会话为 `conv-N`）。
+- **任务全局**：`state.tasks` 所有会话共享，`task.sessionId` 标记归属；全局串行 Codex 队列仍一次只运行一个任务，跨会话不并行。
+- **切换流程**：`switchSession()` → 检查领队/Gemini 空闲 → `releaseLeadWorkerForSwitch()`（释放当前隐藏领队 Agent 句柄，保留其 Session 以便恢复）→ 保存当前快照 → 提升目标快照 → 清理实时态/待上传附件 → `startWorkerWithRetry()` 打开目标会话领队 → `resumePendingForActiveSession()`。
+- **后台执行**：切走后运行中任务继续；`startTask()` 使用 `task.sessionId` 对应会话的工作目录与上下文；完成/失败/取消/额度消息通过 `addMessage(..., task.sessionId)` 写入原会话。后台任务完成时 `autoReviewPending=true`（非 `handoff` 且开启自动审查）；超时 `timeoutNoticePending=true`，切回时补发。DeepSeek 领队或 Gemini 正在当前会话运行时阻止切换，避免打断正在生成的回复。
+- **会话操作**：`sessionCreate/sessionSwitch/sessionRename/sessionDelete`；删除会拒绝有活动任务（`queued/running/waiting_quota`）的会话，并清理该会话终态任务。最多保留 20 个非活动快照。
+
+### 实时思维链
+
+- `engine.live`（内存，不持久化）包含三成员状态；`publicState().live` 裁剪后给客户端轮询。
+- **DeepSeek**：`onSessionEvent` 维护轮次/工具；`onAssistantStream` 消费 `agent/assistant-stream` 的 `start/chunk/end` 帧，累积 `reasoning-delta`、`text-delta`、`tool-call-delta`；`turn/end` 时把 `thinking` 写入 `meta.thinking`。非流式/未发 delta 时从 `assistant/message` 的 `reasoning` block 兜底。
+- **Codex**：`codex.js` 把 `agent_message` commentary 与 `reasoning` item 收集为 `thinking`，并通过 `onUpdate({kind:'thinking'})` 流式更新；`onCodexUpdate` 同步 `live.codex` 并保存到最终 Codex 消息的 `meta.thinking`；仍保留 `meta.process`。
+- **Gemini**：`gemini.js` 流式走 `streamGenerateContent?alt=sse`，`onDelta({kind:'thought'|'text'})` 驱动 `live.gemini`；返回 `thinking` 摘要写入 `meta.thinking`；流式早失败自动回退非流式，部分文本后中断抛 `gemini/stream-interrupted`。
+
 ## 状态与持久化
 
 `state.json` 的主要结构：
 
 ```text
-version            状态版本（STATE_VERSION = 4）
+version            状态版本（STATE_VERSION = 5）
 revision           单调递增修订号，供 UI 对比
 room               id/name/workspace/workerSessionId/workerPreset/createdAt
 quota              limitedUntil/message/updatedAt/lastResetText/fallback
@@ -216,6 +233,8 @@ settings           autoReview/autoResume/codexSandbox/codexExecutable
 messages           最近消息（最多 600 条）
 tasks              Codex 任务（最多 80 个；活动任务优先保留）
 contexts           已导入上下文元数据（最多 40 条）
+sessions           非活动会话快照（最多 20 个；含各自 room/messages/contexts/nextSeq）
+nextSessionNumber  下一个会话编号
 nextSeq            下一条消息序号
 nextTaskNumber     下一个任务编号
 ```
@@ -227,6 +246,9 @@ nextTaskNumber     下一个任务编号
 - 上下文条目保存 `owner`（归属成员，默认 `source`）、`targets`（实际接收方数组）和兼容字段 `target`（`targets[0]`）。旧状态的 `target` 会迁移为 `targets: [target]`，不会追加以往未参与的成员。
 - 普通任务默认 `codexTimeoutMs=4h`、`codexIdleTimeoutMs=30m`；v2 状态里保存的旧默认 30 分钟（`1800000`）在升级到 v3 时迁移为 4 小时，显式设置的新值（含 30 分钟、`0` 关闭看门狗）在后续加载中保留。超时/看门狗可在 `workgroup_control` 的 `set_settings` 中调整并校验（1 分钟–24 小时，`0` 仅用于关闭无输出看门狗）。
 - 持续工作模式默认 `continuousMode=true`、`continuousMinMs=90m`、`continuousMaxMs=4h`；v4 升级会为旧状态自动补全这三个字段；`continuousMinMs` / `continuousMaxMs` 允许 10 分钟–24 小时，且上限不能小于最低目标。
+- **多会话**：活动会话使用顶层 `room/messages/contexts/nextSeq`；切换时把当前会话写入 `sessions` 快照，并把目标快照提升为顶层；任务为全局列表，每条带 `sessionId`（旧任务迁移为当时活动会话）。`sessions` 不包含活动会话，UI 通过 `sessionSummaries()` 得到「活动 + 非活动」列表。
+- **后台 Codex**：任务执行按 `task.sessionId` 选择工作目录/上下文与消息落点；切走后任务继续执行，完成后消息写入原会话并置 `autoReviewPending`（超时则 `timeoutNoticePending`），切回时 `resumePendingForActiveSession()` 唤醒领队补审查/通知。DeepSeek 领队与 Gemini 属于活动会话运行时，正在运行时阻止切换/新建/删除。
+- **实时思维链**：`live` 为内存态（不写状态），`publicState().live` 包含 `deepseek` / `codex` / `gemini`。DeepSeek 订阅 `agent/assistant-stream` 的 `reasoning-delta` / `text-delta` / `tool-call-delta`；Codex 的 `thinking`/进度/过程通过 `onCodexUpdate` 更新；Gemini 通过 `onDelta` 更新。消息完成时写入 `meta.thinking`，供客户端折叠展示。
 - 裁剪只影响状态中的消息/任务/上下文元数据，不删除工作区里的 `.workgroup/contexts/` 文件，也不删除 DSH/Codex 的原始会话。
 - `normalizeState` 为旧状态补全字段、修正类型和排序；升级状态结构时应递增 `STATE_VERSION` 并保持向后兼容。
 
@@ -321,6 +343,10 @@ nextTaskNumber     下一个任务编号
 | `state` | `{}` | 返回 `publicState()`：房间、设置、成员、额度、消息、任务、上下文、模型与运行时标记 |
 | `send` | `{ text, attachments?: string[] }` | 发送用户消息（`attachments` 为上传返回的附件 ID）；按规则路由到领队、Codex 或 Gemini；文本可为空但必须带附件 |
 | `recallMessage` | `{ messageId }` | 撤回自己发送的消息；清除正文并保留标记；按规则取消排队任务/唤醒 |
+| `sessionCreate` | `{ name? }` | 新建会话并切换过去；领队/Gemini 忙时拒绝；Codex 任务继续后台运行 |
+| `sessionSwitch` | `{ sessionId }` | 切换会话；保存当前快照、释放/恢复各自领队 Session、触发原会话延迟审查（Codex 运行中仍可切） |
+| `sessionRename` | `{ sessionId?, name }` | 重命名活动或非活动会话 |
+| `sessionDelete` | `{ sessionId? }` | 删除会话；活动任务或领队/Gemini 忙时拒绝；移除其消息/上下文/终态任务 |
 | `setGeminiKey` | `{ apiKey }` | 通过 DSH `ctx.credentials.set` 保存 `GEMINI_API_KEY`；Key 不返回、不写状态 |
 | `clearGeminiKey` | `{}` | 清除 DSH 凭据中的 `GEMINI_API_KEY` |
 | `setWorkspace` | `{ workspace }` | 切换工作目录（无活动任务时） |

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Codex 工作组",
-    "description": "在 DSH 左侧栏打开「工作组」，与 Codex、Gemini 组成三 AI 工作群：DeepSeek 领队拆解任务、处理小任务、自动审查并调度 Codex；Codex 执行复杂本地编码任务，额度受限时排队并在恢复后继续；Gemini 负责图片/视频/PDF/长文档、资料研究和独立第二意见。支持 DeepSeek 持续工作模式（Codex 保持 Max，领队自动判断下一步，多段任务连续推进）；支持把文件、图片、视频拖进输入框；导入历史对话时同时激活除所属方外的另外两个 AI。右侧可切换三边模型并设置 Gemini API Key，支持 GPT-6.3-Astra 持续思考。需要本机 Codex Desktop 与 Gemini API Key；单房间、Codex 任务串行。"
+    "description": "在 DSH 左侧栏打开「工作组」，与 Codex、Gemini 组成三 AI 工作群：类似侧边栏的多会话选择（新建/切换/重命名/删除，Codex 后台任务继续）、DeepSeek/Codex/Gemini 实时思维链；DeepSeek 领队拆解任务、自动审查并调度 Codex；Codex 执行复杂本地编码任务，额度受限时排队并在恢复后继续；Gemini 负责图片/视频/PDF/长文档、资料研究和独立第二意见。支持 DeepSeek 持续工作模式（Codex 保持 Max，多段任务连续推进）、拖拽文件/图片/视频、三 AI 历史交接。右侧可切换三边模型并设置 Gemini API Key。需要本机 Codex Desktop 与 Gemini API Key；Codex 任务串行。"
   }
 }

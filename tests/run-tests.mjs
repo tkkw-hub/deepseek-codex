@@ -417,7 +417,7 @@ OK('Codex hard task cap still stops a continuously active task')
 
 {
   const defaults = createDefaultState({ workspace: 'C:\\work', roomName: 'Codex 工作组', workerPreset: 'standard' })
-  assert.equal(STATE_VERSION, 4)
+  assert.equal(STATE_VERSION, 5)
   assert.equal(defaults.settings.codexTimeoutMs, DEFAULT_CODEX_TIMEOUT_MS)
   assert.equal(defaults.settings.codexIdleTimeoutMs, DEFAULT_CODEX_IDLE_TIMEOUT_MS)
   assert.equal(defaults.settings.continuousMode, true)
@@ -431,15 +431,25 @@ OK('Codex hard task cap still stops a continuously active task')
   // A v2 state stored the old 30-minute default. It must migrate to the new
   // 4-hour default instead of silently keeping the too-short limit.
   const legacy = normalizeState({ version: 2, settings: { codexTimeoutMs: 30 * 60_000 } }, defaults)
-  assert.equal(legacy.version, 4)
+  assert.equal(legacy.version, 5)
   assert.equal(legacy.settings.codexTimeoutMs, DEFAULT_CODEX_TIMEOUT_MS)
   assert.equal(legacy.settings.codexIdleTimeoutMs, DEFAULT_CODEX_IDLE_TIMEOUT_MS)
   assert.equal(legacy.settings.continuousMode, true)
+  assert.deepEqual(legacy.sessions, [])
+  const legacyTaskState = normalizeState({
+    version: 4,
+    room: { id: 'main' },
+    tasks: [{ id: 'task-9', status: 'done' }],
+    messages: [],
+    contexts: [],
+  }, defaults)
+  assert.equal(legacyTaskState.tasks[0].sessionId, 'main')
+  assert.equal(legacyTaskState.version, 5)
 
   // An explicit value in a v3 state (including 30 minutes or a disabled idle
   // watchdog) is preserved on later loads.
   const explicit = normalizeState({
-    version: 4,
+    version: 5,
     settings: {
       codexTimeoutMs: 30 * 60_000, codexIdleTimeoutMs: 0,
       continuousMode: false, continuousMinMs: 20 * 60_000, continuousMaxMs: 2 * 60 * 60_000,
@@ -480,8 +490,11 @@ function enableGemini(engine, reply = 'Gemini 回复') {
   engine.geminiRequests = []
   engine.geminiRequest = async (payload) => {
     engine.geminiRequests.push(payload)
-    const text = typeof reply === 'function' ? await reply(payload) : reply
-    return { text, model: payload.model ?? 'gemini-3.5-flash', durationMs: 12, finishReason: 'STOP' }
+    const value = typeof reply === 'function' ? await reply(payload) : reply
+    if (value !== null && typeof value === 'object' && typeof value.text === 'string') {
+      return { model: payload.model ?? 'gemini-3.5-flash', durationMs: 12, finishReason: 'STOP', ...value }
+    }
+    return { text: value, model: payload.model ?? 'gemini-3.5-flash', durationMs: 12, finishReason: 'STOP' }
   }
   return engine
 }
@@ -490,6 +503,7 @@ function makeTask(engine, id, extra = {}) {
   const now = Date.now()
   const task = {
     id, title: `Task ${id}`, body: 'Fix the tests and report commands.',
+    sessionId: engine.state.room.id,
     source: 'lead', parentTaskId: null, rootTaskId: id, round: 0, status: 'queued',
     createdAt: now, startedAt: now, finishedAt: null, durationMs: null, attempts: 1,
     resumeAt: null, error: null, progress: '', processLog: [], logPath: null, result: null,
@@ -1323,5 +1337,157 @@ OK('Codex timeout settings are validated, applied to the next task, and exposed'
   }
 }
 OK('Codex timeout wakes the lead once with partial-work recovery guidance')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    engine.startWorkerWithRetry = () => {}
+    const firstId = engine.state.room.id
+    engine.addMessage({ author: 'user', kind: 'message', text: '第一会话的消息' })
+    const created = await engine.createSession({ name: '官网项目' })
+    assert.equal(created.activeSessionId, 'conv-1')
+    assert.equal(created.sessions.length, 2)
+    assert.equal(created.room.name, '官网项目')
+    assert.equal(created.messages.length, 0)
+    const secondId = created.activeSessionId
+    engine.addMessage({ author: 'user', kind: 'message', text: '第二会话的消息' })
+    assert.ok(created.sessions.find(session => session.id === firstId).messageCount >= 1)
+    engine.workerAgent = { id: 'busy-lead', status: 'running' }
+    await assert.rejects(() => engine.switchSession(firstId), /DeepSeek 领队正在处理/)
+    await assert.rejects(() => engine.createSession({ name: '不应该成功' }), /DeepSeek 领队正在处理/)
+    engine.workerAgent = null
+    engine.geminiActive = 1
+    await assert.rejects(() => engine.switchSession(firstId), /Gemini 正在分析/)
+    engine.geminiActive = 0
+    let switched = await engine.switchSession(firstId)
+    assert.equal(switched.activeSessionId, firstId)
+    assert.ok(switched.messages.some(message => message.text === '第一会话的消息'))
+    assert.ok(!switched.messages.some(message => message.text === '第二会话的消息'))
+    const renamed = engine.renameSession('官网改版', secondId)
+    assert.equal(renamed.sessions.find(session => session.id === secondId).name, '官网改版')
+    await engine.switchSession(secondId)
+    const afterDelete = await engine.deleteSession(firstId)
+    assert.equal(afterDelete.sessions.some(session => session.id === firstId), false)
+    assert.equal(afterDelete.activeSessionId, secondId)
+    assert.equal(afterDelete.sessions.length, 1)
+    const summary = afterDelete.sessions.find(session => session.active)
+    assert.equal(summary.id, secondId)
+    assert.equal(summary.name, '官网改版')
+    assert.equal(summary.status, 'idle')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('workgroup sessions: create, isolate messages, switch, rename and delete')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    engine.startWorkerWithRetry = () => {}
+    const firstId = engine.state.room.id
+    const task = engine.createCodexTask({ body: 'Do background work', title: 'Background work', source: 'user', round: 0, rootTaskId: null })
+    task.status = 'running'
+    task.startedAt = Date.now()
+    const record = { taskId: task.id, sessionId: firstId }
+    engine.running = record
+    await engine.createSession({ name: '另一个会话' })
+    const secondId = engine.state.room.id
+    assert.notEqual(secondId, firstId)
+    engine.running = null
+    engine.completeCodexRun(task, fakeRun({ finalText: '后台任务完成' }))
+    assert.equal(task.status, 'done')
+    assert.equal(task.autoReviewPending, true)
+    assert.equal(engine.state.messages.some(message => message.author === 'codex'), false)
+    const first = engine.state.sessions.find(session => session.id === firstId)
+    assert.ok(first.messages.some(message => message.author === 'codex' && /后台任务完成/.test(message.text)))
+    assert.equal(engine.reviewPrompts.length, 0)
+    const switched = await engine.switchSession(firstId)
+    assert.equal(switched.activeSessionId, firstId)
+    assert.equal(task.autoReviewPending, false)
+    assert.equal(engine.reviewPrompts.length, 1)
+    assert.match(engine.reviewPrompts[0], /Background work/)
+    assert.equal(switched.sessions.find(session => session.id === secondId).messageCount, 0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('Codex task in a background session posts to its own session and reviews on return')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    engine.startWorkerWithRetry = () => {}
+    engine.workerAgent = { id: 'worker-live', status: 'running' }
+    engine.onSessionEvent({ id: 'worker-live' }, { type: 'turn/start', data: { turn: 1 } })
+    engine.onAssistantStream({ agent: { id: 'worker-live' }, frame: { type: 'start', attemptId: 'a1', revision: 1, turn: 1, step: 1 } })
+    engine.onAssistantStream({ agent: { id: 'worker-live' }, frame: { type: 'chunk', attemptId: 'a1', revision: 1, index: 0, time: 1, chunk: { type: 'reasoning-delta', index: 0, text: '先检查工作区与浏览器测试。' } } })
+    engine.onAssistantStream({ agent: { id: 'worker-live' }, frame: { type: 'chunk', attemptId: 'a1', revision: 1, index: 1, time: 2, chunk: { type: 'text-delta', index: 1, text: '初步结论：' } } })
+    let live = engine.publicState().live.deepseek
+    assert.equal(live.active, true)
+    assert.match(live.thinking, /先检查工作区/)
+    assert.match(live.text, /初步结论/)
+    assert.equal(live.status, 'speaking')
+    engine.onSessionEvent({ id: 'worker-live' }, { type: 'tool/call', data: { name: 'read', arguments: '{"file_path":"a.txt"}' } })
+    live = engine.publicState().live.deepseek
+    assert.ok(live.tools.some(line => /读取文件/.test(line)))
+    engine.onSessionEvent({ id: 'worker-live' }, {
+      type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: '最终答复' }] }, stream: [] },
+    })
+    engine.onSessionEvent({ id: 'worker-live' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    const message = engine.state.messages.filter(item => item.author === 'deepseek').at(-1)
+    assert.equal(message.text, '最终答复')
+    assert.match(message.meta.thinking, /先检查工作区/)
+    assert.equal(engine.publicState().live.deepseek.active, false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('DeepSeek lead streams live reasoning/tools and keeps the thinking chain on its message')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    engine.startWorkerWithRetry = () => {}
+    const task = engine.createCodexTask({ body: 'Run long work', title: 'Long work', source: 'user', round: 0, rootTaskId: null })
+    task.status = 'running'
+    const record = { taskId: task.id, sessionId: task.sessionId }
+    engine.running = record
+    engine.onCodexUpdate(record, { kind: 'thinking', text: '先核对旧交付包与哈希。' })
+    engine.onCodexUpdate(record, { kind: 'progress', text: '运行命令：npm test' })
+    engine.onCodexUpdate(record, { kind: 'process', text: '$ npm test' })
+    let live = engine.publicState().live.codex
+    assert.equal(live.active, true)
+    assert.match(live.thinking, /先核对旧交付包/)
+    assert.match(live.progress, /npm test/)
+    assert.ok(live.tools.some(line => /npm test/.test(line)))
+    engine.running = null
+    engine.completeCodexRun(task, fakeRun({ finalText: '全部测试通过。', thinking: '先核对旧交付包与哈希。\n最终验证通过。' }))
+    const message = engine.state.messages.filter(item => item.author === 'codex' && item.kind === 'message').at(-1)
+    assert.match(message.meta.thinking, /最终验证通过/)
+    assert.equal(engine.publicState().live.codex.active, false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('Codex live commentary/progress and thinking chain are streamed and attached to its message')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    enableGemini(engine, async (payload) => {
+      payload.onDelta?.({ kind: 'thought', text: '先看图中的布局与颜色。' })
+      payload.onDelta?.({ kind: 'text', text: '这张图是蓝色的。' })
+      return { text: '这张图是蓝色的。', model: 'gemini-3.5-flash', durationMs: 20, finishReason: 'STOP', thinking: '先看图中的布局与颜色。' }
+    })
+    await engine.sendUserMessage('@gemini 这张图什么颜色', 'window')
+    await engine.waitForGeminiIdle()
+    const message = engine.state.messages.filter(item => item.author === 'gemini').at(-1)
+    assert.match(message.meta.thinking, /先看图中的布局与颜色/)
+    assert.equal(engine.publicState().live.gemini.active, false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('Gemini streams thought/text deltas live and attaches its thought summary')
 
 console.log('all workgroup tests passed')

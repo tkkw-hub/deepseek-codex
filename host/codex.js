@@ -90,6 +90,19 @@ function processItem(item, phase, update) {
   return undefined
 }
 
+function reasoningItemText(item) {
+  if (item === null || typeof item !== 'object') return ''
+  if (typeof item.text === 'string' && item.text.trim() !== '') return item.text
+  if (typeof item.summary === 'string' && item.summary.trim() !== '') return item.summary
+  if (Array.isArray(item.summary)) {
+    return item.summary
+      .map(entry => (typeof entry === 'string' ? entry : (entry !== null && typeof entry === 'object' && typeof entry.text === 'string' ? entry.text : '')))
+      .filter(Boolean)
+      .join('\n')
+  }
+  return ''
+}
+
 function normalizeArgs(executable, cwd, sandboxMode, model, reasoningEffort) {
   return [
     '--ask-for-approval', 'never',
@@ -194,6 +207,8 @@ export async function runCodex(options) {
 
   let threadId = null
   let finalText = ''
+  let thinkingText = ''
+  let lastCommentary = ''
   let sawTurnCompleted = false
   let sawTurnFailed = false
   let timedOut = false
@@ -227,14 +242,35 @@ export async function runCodex(options) {
         update({ kind: 'progress', text: '开始执行' })
         break
       case 'item.started': {
+        const startedItem = event.item ?? {}
+        if (startedItem.type === 'reasoning') {
+          const text = reasoningItemText(startedItem)
+          if (text !== '') {
+            if (!thinkingText.includes(text)) thinkingText += `${thinkingText === '' ? '' : '\n\n'}${text}`
+            update({ kind: 'thinking', text })
+          }
+        }
         const progress = processItem(event.item, 'started', update)
         if (progress !== undefined) update({ kind: 'progress', text: progress })
         break
       }
       case 'item.completed': {
         const item = event.item ?? {}
+        if (item.type === 'reasoning') {
+          const text = reasoningItemText(item)
+          if (text !== '') {
+            if (!thinkingText.includes(text)) thinkingText += `${thinkingText === '' ? '' : '\n\n'}${text}`
+            update({ kind: 'thinking', text })
+          }
+        }
         if (item.type === 'agent_message' && typeof item.text === 'string' && item.text.trim() !== '') {
-          finalText = item.text
+          if (item.phase === 'commentary') {
+            thinkingText += `${thinkingText === '' ? '' : '\n\n'}${item.text}`
+            lastCommentary = item.text
+            update({ kind: 'thinking', text: item.text })
+          } else {
+            finalText = item.text
+          }
         }
         if (item.type === 'error') {
           const message = String(item.message ?? '')
@@ -246,6 +282,16 @@ export async function runCodex(options) {
         break
       }
       case 'item.updated':
+        {
+          const item = event.item ?? {}
+          if (item.type === 'reasoning') {
+            const text = reasoningItemText(item)
+            if (text !== '' && !thinkingText.includes(text)) {
+              thinkingText += `${thinkingText === '' ? '' : '\n\n'}${text}`
+              update({ kind: 'thinking', text })
+            }
+          }
+        }
         break
       case 'error': {
         const message = String(event.message ?? '')
@@ -348,6 +394,7 @@ export async function runCodex(options) {
   }
 
   const exitCode = result?.exitCode ?? null
+  if (finalText === '' && lastCommentary !== '') finalText = lastCommentary
   const semanticErrors = errors.filter(message => String(message).trim() !== '')
   // Only diagnostics count here. A task that merely talks about "usage limit"
   // must not be mistaken for Codex being rate-limited.
@@ -365,6 +412,7 @@ export async function runCodex(options) {
     signal: result?.signalName ?? null,
     threadId,
     finalText,
+    thinking: thinkingText.trim().slice(0, 12_000),
     errors: semanticErrors,
     errorText: ok ? '' : (errorText || (timedOut ? '执行超时' : aborted ? '任务已取消' : 'Codex 未返回最终文本')),
     warnings,

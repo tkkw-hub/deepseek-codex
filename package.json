@@ -1,6 +1,6 @@
 {
   "name": "@local/codex-workgroup",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "description": "Unofficial DeepSeek Harness sidebar workgroup with local Codex: DeepSeek lead, per-AI model/reasoning switching (including GPT-6.3-Astra persistent thinking), automatic review, quota-aware resume, and full historical conversation handoff.",

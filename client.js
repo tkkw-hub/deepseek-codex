@@ -176,6 +176,47 @@ window.__ModuleLoader__.load({
       'composer.removeAttachment': '移除附件 {name}',
       'composer.dropTitle': '添加附件',
       'composer.dropHint': '松开即可添加图片、视频或文件',
+      'sessions.title': '会话',
+      'sessions.toggle': '会话',
+      'sessions.close': '关闭会话列表',
+      'sessions.new': '新会话',
+      'sessions.creating': '创建中…',
+      'sessions.unnamed': '未命名会话',
+      'sessions.messages': '{n} 条消息',
+      'sessions.badge.running': '运行中',
+      'sessions.badge.waiting': '待继续',
+      'sessions.badge.queued': '排队',
+      'sessions.rename': '重命名',
+      'sessions.renameNamed': '重命名会话 {name}',
+      'sessions.renamePlaceholder': '输入会话名称',
+      'sessions.delete': '删除',
+      'sessions.deleteNamed': '删除会话 {name}',
+      'sessions.deleteConfirm': '删除会话「{name}」？此操作不可恢复。',
+      'sessions.deleting': '删除中…',
+      'sessions.saving': '保存中…',
+      'sessions.save': '保存',
+      'sessions.cancel': '取消',
+      'sessions.switchTo': '切换到会话 {name}',
+      'sessions.current': '当前会话：{name}',
+      'sessions.error': '会话操作失败：{message}',
+      'sessions.errorBusy': '会话正忙：{message}',
+      'sessions.busyHint': '当前 DeepSeek 领队或 Gemini 正在处理中；切换、新建或删除会话已暂时禁用，请等待处理结束。',
+      'sessions.busySwitch': 'DeepSeek 领队或 Gemini 正在处理中，暂时不能切换',
+      'sessions.empty': '还没有会话。',
+      'sessions.nameRequired': '会话名称不能为空',
+      'live.region': 'AI 实时动态',
+      'live.sectionLabel': '{name} 实时动态',
+      'live.thinking': '思考链',
+      'live.tools': '工具 / 命令',
+      'live.answer': '输出',
+      'live.waiting': '等待输出…',
+      'live.collapse': '收起',
+      'live.expand': '展开',
+      'live.status.codex': '执行中',
+      'live.status.thinking': '思考中',
+      'live.status.tool': '调用工具',
+      'live.status.responding': '生成回复',
+      'live.status.waiting': '等待中',
       'process.show': '查看过程',
       'process.hide': '收起过程',
       'message.duration': '用时 {s} 秒',
@@ -187,6 +228,10 @@ window.__ModuleLoader__.load({
       'message.recallCancel': '取消',
       'message.recallHint': '撤回后消息内容会从群聊记录中移除。已经开始的 AI 处理不会回滚；尚未开始的排队任务或唤醒会一并取消。',
       'message.recalled': '你撤回了一条消息',
+      'message.thinking': '思考过程',
+      'message.thinkingShow': '展开思考过程',
+      'message.thinkingHide': '收起思考过程',
+      'message.thinkingChars': '{n} 字',
       'attachments.label': '附件',
       'attachment.kind.image': '图片',
       'attachment.kind.video': '视频',
@@ -384,6 +429,47 @@ window.__ModuleLoader__.load({
       'composer.removeAttachment': 'Remove attachment {name}',
       'composer.dropTitle': 'Add attachments',
       'composer.dropHint': 'Drop to attach images, videos, or files',
+      'sessions.title': 'Sessions',
+      'sessions.toggle': 'Sessions',
+      'sessions.close': 'Close sessions',
+      'sessions.new': 'New session',
+      'sessions.creating': 'Creating…',
+      'sessions.unnamed': 'Untitled session',
+      'sessions.messages': '{n} messages',
+      'sessions.badge.running': 'Working',
+      'sessions.badge.waiting': 'Waiting',
+      'sessions.badge.queued': 'Queued',
+      'sessions.rename': 'Rename',
+      'sessions.renameNamed': 'Rename session {name}',
+      'sessions.renamePlaceholder': 'Session name',
+      'sessions.delete': 'Delete',
+      'sessions.deleteNamed': 'Delete session {name}',
+      'sessions.deleteConfirm': 'Delete session “{name}”? This cannot be undone.',
+      'sessions.deleting': 'Deleting…',
+      'sessions.saving': 'Saving…',
+      'sessions.save': 'Save',
+      'sessions.cancel': 'Cancel',
+      'sessions.switchTo': 'Switch to session {name}',
+      'sessions.current': 'Current session: {name}',
+      'sessions.error': 'Session action failed: {message}',
+      'sessions.errorBusy': 'Session is busy: {message}',
+      'sessions.busyHint': 'The DeepSeek lead or Gemini is working; switching, creating, or deleting sessions is disabled until it finishes.',
+      'sessions.busySwitch': 'The DeepSeek lead or Gemini is working; switching is unavailable',
+      'sessions.empty': 'No sessions yet.',
+      'sessions.nameRequired': 'Session name cannot be empty',
+      'live.region': 'Live AI activity',
+      'live.sectionLabel': '{name} live activity',
+      'live.thinking': 'Thinking',
+      'live.tools': 'Tools / commands',
+      'live.answer': 'Answer',
+      'live.waiting': 'Waiting for output…',
+      'live.collapse': 'Collapse',
+      'live.expand': 'Expand',
+      'live.status.codex': 'Running',
+      'live.status.thinking': 'Thinking',
+      'live.status.tool': 'Running tools',
+      'live.status.responding': 'Responding',
+      'live.status.waiting': 'Waiting',
       'process.show': 'View process',
       'process.hide': 'Hide process',
       'message.duration': '{s}s',
@@ -395,6 +481,10 @@ window.__ModuleLoader__.load({
       'message.recallCancel': 'Cancel',
       'message.recallHint': 'Recalling removes the message content from the workgroup history. AI work that already started is not rolled back; queued tasks or wakes that have not started are cancelled.',
       'message.recalled': 'You recalled a message',
+      'message.thinking': 'Thinking',
+      'message.thinkingShow': 'Show thinking',
+      'message.thinkingHide': 'Hide thinking',
+      'message.thinkingChars': '{n} chars',
       'attachments.label': 'Attachments',
       'attachment.kind.image': 'Image',
       'attachment.kind.video': 'Video',
@@ -441,6 +531,22 @@ window.__ModuleLoader__.load({
       done: 'task.status.done',
       failed: 'task.status.failed',
       cancelled: 'task.status.cancelled',
+    }
+    const LIVE_STATUS_KEYS = {
+      running: 'status.working',
+      working: 'status.working',
+      starting: 'status.starting',
+      idle: 'status.idle',
+      queued: 'status.queued',
+      waiting: 'live.status.waiting',
+      thinking: 'live.status.thinking',
+      tool: 'live.status.tool',
+      tools: 'live.status.tool',
+      responding: 'live.status.responding',
+      speaking: 'live.status.responding',
+      writing: 'live.status.responding',
+      streaming: 'live.status.responding',
+      error: 'status.error',
     }
     const EFFORT_KEYS = {
       off: 'effort.off',
@@ -828,6 +934,16 @@ window.__ModuleLoader__.load({
         h('path', { d: 'm4 4 8 8M12 4l-8 8', stroke: 'currentColor', strokeWidth: '1.7', strokeLinecap: 'round' }))
     }
 
+    function PencilIcon({ size = 12 }) {
+      return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'M11.3 2.8 13.2 4.7 5.4 12.5 2.8 13.2l.7-2.6 7.8-7.8Z', stroke: 'currentColor', strokeWidth: '1.4', strokeLinejoin: 'round' }))
+    }
+
+    function TrashIcon({ size = 12 }) {
+      return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'M3 4.5h10M6.2 4.5V3.2h3.6v1.3M4.4 4.5l.6 8.2h6l.6-8.2M6.6 6.8v3.6M9.4 6.8v3.6', stroke: 'currentColor', strokeWidth: '1.4', strokeLinecap: 'round', strokeLinejoin: 'round' }))
+    }
+
     function ChevronIcon({ open }) {
       return h('svg', {
         width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true,
@@ -841,6 +957,116 @@ window.__ModuleLoader__.load({
       if (author === 'codex') return t('author.codex')
       if (author === 'gemini') return t('author.gemini')
       return t('author.system')
+    }
+
+    function liveStatusText(t, agent, item) {
+      const raw = item && typeof item.status === 'string' ? item.status.trim() : ''
+      if (raw !== '') {
+        const key = LIVE_STATUS_KEYS[raw]
+        return key === undefined ? raw : t(key)
+      }
+      return agent === 'codex' ? t('live.status.codex') : t('status.working')
+    }
+
+    function liveToolLabel(tool) {
+      if (tool === null || tool === undefined) return ''
+      if (typeof tool === 'string') return tool.trim()
+      if (typeof tool === 'number' || typeof tool === 'boolean') return String(tool)
+      if (typeof tool !== 'object') return String(tool)
+      const name = typeof tool.name === 'string' ? tool.name.trim() : (typeof tool.tool === 'string' ? tool.tool.trim() : '')
+      const rawDetail = tool.argument ?? tool.args ?? tool.command ?? tool.cmd ?? tool.detail ?? tool.input ?? tool.path ?? tool.description
+      let detail = ''
+      if (typeof rawDetail === 'string') detail = rawDetail.trim()
+      else if (rawDetail !== undefined && rawDetail !== null) {
+        try { detail = JSON.stringify(rawDetail) } catch { detail = String(rawDetail) }
+      }
+      if (name !== '' && detail !== '') return `${name} ${detail}`
+      if (name !== '') return name
+      if (detail !== '') return detail
+      try { return JSON.stringify(tool) } catch { return String(tool) }
+    }
+
+    function sessionFlagCount(value) {
+      if (value === true) return 1
+      if (typeof value === 'number' && Number.isFinite(value) && value > 0) return Math.floor(value)
+      if (typeof value === 'string' && value.trim() !== '') {
+        const n = Number(value)
+        if (Number.isFinite(n) && n > 0) return Math.floor(n)
+      }
+      return 0
+    }
+
+    function resolveActiveSessionId(state) {
+      if (state === null || state === undefined || typeof state !== 'object') return ''
+      if (typeof state.activeSessionId === 'string' && state.activeSessionId.trim() !== '') return state.activeSessionId.trim()
+      const list = Array.isArray(state.sessions) ? state.sessions : []
+      for (const item of list) {
+        if (item !== null && typeof item === 'object' && item.active === true && typeof item.id === 'string' && item.id.trim() !== '') return item.id.trim()
+      }
+      if (state.room !== null && typeof state.room === 'object' && typeof state.room.id === 'string' && state.room.id.trim() !== '') return state.room.id.trim()
+      return ''
+    }
+
+    function normalizeSessionList(state, t) {
+      const raw = state && Array.isArray(state.sessions) ? state.sessions : []
+      const list = []
+      const seen = new Set()
+      for (const item of raw) {
+        if (item === null || typeof item !== 'object') continue
+        const id = typeof item.id === 'string' ? item.id.trim() : ''
+        if (id === '' || seen.has(id)) continue
+        seen.add(id)
+        list.push({
+          id,
+          name: typeof item.name === 'string' && item.name.trim() !== '' ? item.name.trim() : t('sessions.unnamed'),
+          active: false,
+          createdAt: Number.isFinite(item.createdAt) ? item.createdAt : 0,
+          updatedAt: Number.isFinite(item.updatedAt) ? item.updatedAt : 0,
+          messageCount: Number.isFinite(item.messageCount) ? Math.max(0, Math.floor(item.messageCount)) : 0,
+          workspace: typeof item.workspace === 'string' ? item.workspace : '',
+          running: item.running,
+          queued: item.queued,
+          waiting: item.waiting,
+          synthetic: false,
+        })
+      }
+      if (list.length === 0) {
+        const room = state && state.room && typeof state.room === 'object' ? state.room : {}
+        const messages = state && Array.isArray(state.messages) ? state.messages : []
+        const fallbackId = resolveActiveSessionId(state) || 'main'
+        const lastTime = messages.length > 0 && Number.isFinite(messages[messages.length - 1].time) ? messages[messages.length - 1].time : 0
+        list.push({
+          id: fallbackId,
+          name: typeof room.name === 'string' && room.name.trim() !== '' ? room.name.trim() : t('page.title.fallback'),
+          active: true,
+          createdAt: Number.isFinite(room.createdAt) ? room.createdAt : 0,
+          updatedAt: lastTime,
+          messageCount: messages.length,
+          workspace: typeof room.workspace === 'string' ? room.workspace : '',
+          running: false,
+          queued: false,
+          waiting: false,
+          synthetic: true,
+        })
+        return list
+      }
+      let resolved = resolveActiveSessionId(state)
+      if (resolved === '' || !list.some(item => item.id === resolved)) {
+        const flagged = raw.find(item => item !== null && typeof item === 'object' && item.active === true
+          && typeof item.id === 'string' && list.some(entry => entry.id === item.id.trim()))
+        resolved = flagged !== undefined ? flagged.id.trim() : list[0].id
+      }
+      for (const item of list) item.active = item.id === resolved
+      return list
+    }
+
+    function sessionErrorText(result, t) {
+      const error = result && typeof result === 'object' && result.error && typeof result.error === 'object' ? result.error : null
+      const code = error && typeof error.code === 'string' ? error.code : ''
+      const message = error && typeof error.message === 'string' && error.message.trim() !== ''
+        ? error.message.trim()
+        : (code !== '' ? code : 'unknown error')
+      return t(code === 'workgroup/busy' ? 'sessions.errorBusy' : 'sessions.error', { message })
     }
 
     function AgentAvatar({ author }) {
@@ -940,8 +1166,104 @@ window.__ModuleLoader__.load({
         }, h(CloseIcon, { size: 12 })))
     }
 
+    function ThinkingBlock({ id, text, t, open, onToggle }) {
+      const count = Array.from(text).length
+      return h('div', { className: 'wg-thinking-wrap' },
+        h('button', {
+          type: 'button', className: 'wg-thinking-toggle',
+          'aria-expanded': open === true, 'aria-controls': id,
+          onClick: () => { if (typeof onToggle === 'function') onToggle() },
+        },
+        h(ChevronIcon, { open: open === true }),
+        h('span', null, open === true ? t('message.thinkingHide') : t('message.thinkingShow')),
+        h('span', { className: 'wg-thinking-count' }, t('message.thinkingChars', { n: count }))),
+        h('div', {
+          className: 'wg-thinking', id, role: 'group', 'aria-label': t('message.thinking'),
+          hidden: open !== true,
+        }, h('div', { className: 'wg-thinking-text' }, text)))
+    }
+
+    function LivePanel({ live, t, openMap, onToggle }) {
+      if (live === null || live === undefined || typeof live !== 'object') return null
+      const order = ['deepseek', 'codex', 'gemini']
+      const activeAgents = order.filter(agent => live[agent] && typeof live[agent] === 'object' && live[agent].active === true)
+      if (activeAgents.length === 0) return null
+      return h('div', { className: 'wg-live', role: 'region', 'aria-label': t('live.region') },
+        h('div', { className: 'wg-live-region-head' },
+          h('span', { className: 'wg-live-region-dot', 'aria-hidden': true }),
+          h('span', null, t('live.region'))),
+        activeAgents.map((agent) => {
+          const item = live[agent]
+          const open = openMap === null || openMap === undefined ? true : openMap[agent] !== false
+          const thinking = typeof item.thinking === 'string' ? item.thinking : ''
+          const text = typeof item.text === 'string' ? item.text : ''
+          const tools = Array.isArray(item.tools)
+            ? item.tools.map(tool => liveToolLabel(tool)).filter(label => label !== '')
+            : []
+          const title = typeof item.title === 'string' ? item.title.trim() : ''
+          const progress = typeof item.progress === 'string' ? item.progress.trim() : ''
+          const taskId = item.taskId !== undefined && item.taskId !== null ? String(item.taskId).trim() : ''
+          const updatedAt = Number.isFinite(item.updatedAt) && item.updatedAt > 0 ? item.updatedAt : null
+          const statusText = liveStatusText(t, agent, item)
+          const bodyId = `wg-live-${agent}-body`
+          const subItems = []
+          if (agent === 'codex') {
+            if (title !== '') subItems.push(h('span', { key: 'title', className: 'wg-live-title-text' }, title))
+            if (progress !== '') subItems.push(h('span', { key: 'progress', className: 'wg-live-progress' }, progress))
+          }
+          if (updatedAt !== null) {
+            subItems.push(h('time', { key: 'time', className: 'wg-live-time', title: fullDateTime(updatedAt) }, formatSystemTime(updatedAt)))
+          }
+          const bodyItems = []
+          if (thinking !== '') {
+            bodyItems.push(h('div', { key: 'thinking', className: 'wg-live-block wg-live-thinking' },
+              h('div', { className: 'wg-live-label' }, t('live.thinking')),
+              h('div', { className: 'wg-live-thinking-text' }, thinking)))
+          }
+          if (tools.length > 0) {
+            bodyItems.push(h('div', { key: 'tools', className: 'wg-live-block wg-live-tools' },
+              h('div', { className: 'wg-live-label' }, t('live.tools'), h('span', { className: 'wg-live-count' }, String(tools.length))),
+              h('div', { className: 'wg-live-tool-list', role: 'list' },
+                tools.map((label, index) => h('div', { key: `${index}`, className: 'wg-live-tool', role: 'listitem' },
+                  h('span', { className: 'wg-live-tool-index', 'aria-hidden': true }, String(index + 1)),
+                  h('code', { className: 'wg-live-tool-text' }, label))))))
+          }
+          if (text !== '') {
+            bodyItems.push(h('div', { key: 'text', className: 'wg-live-block wg-live-answer' },
+              h('div', { className: 'wg-live-label' }, t('live.answer')),
+              h('div', { className: 'wg-live-answer-text' }, h(Markdown, { text }))))
+          }
+          if (bodyItems.length === 0) {
+            bodyItems.push(h('div', { key: 'waiting', className: 'wg-live-waiting' }, t('live.waiting')))
+          }
+          return h('section', {
+            key: agent,
+            className: `wg-live-section wg-live-${agent}`,
+            'aria-label': t('live.sectionLabel', { name: authorLabelFor(agent, t) }),
+            'aria-busy': true,
+          },
+          h('div', { className: 'wg-live-head' },
+            h(AgentAvatar, { author: agent }),
+            h('div', { className: 'wg-live-heading' },
+              h('div', { className: 'wg-live-name-row' },
+                h('span', { className: 'wg-live-name' }, authorLabelFor(agent, t)),
+                h('span', { className: 'wg-live-status', role: 'status', 'aria-live': 'polite' },
+                  h('span', { className: 'wg-live-dots', 'aria-hidden': true }, h('span'), h('span'), h('span')),
+                  h('span', null, statusText)),
+                agent === 'codex' && taskId !== '' && h('span', { className: 'wg-tag' }, `#${taskId.replace(/^task-/, '')}`)),
+              subItems.length > 0 && h('div', { className: 'wg-live-sub' }, subItems)),
+            h('button', {
+              type: 'button', className: 'wg-live-toggle',
+              'aria-expanded': open, 'aria-controls': bodyId,
+              onClick: () => { if (typeof onToggle === 'function') onToggle(agent) },
+            }, h(ChevronIcon, { open }), h('span', null, open ? t('live.collapse') : t('live.expand')))),
+          open && h('div', { className: 'wg-live-body', id: bodyId }, bodyItems))
+        }))
+    }
+
     function MessageRow({
       message, t, expanded, onToggleProcess,
+      thinkingOpen = false, onToggleThinking = null,
       recallConfirm = false, recallBusy = false, onRecallRequest, onRecallCancel, onRecallConfirm,
     }) {
       const authorLabel = authorLabelFor(message.author, t)
@@ -962,6 +1284,9 @@ window.__ModuleLoader__.load({
       const text = typeof message.text === 'string' ? message.text : ''
       const hasText = text.trim() !== ''
       const hasAttachments = attachments.length > 0
+      const isAI = message.author === 'deepseek' || message.author === 'codex' || message.author === 'gemini'
+      const thinkingText = message.meta && typeof message.meta.thinking === 'string' ? message.meta.thinking : ''
+      const hasThinking = isAI && thinkingText.trim() !== ''
 
       if (message.kind !== 'message' || message.author === 'system') {
         const error = message.kind === 'error'
@@ -1004,6 +1329,10 @@ window.__ModuleLoader__.load({
           hasText && h('div', { className: `wg-bubble${isUser ? ' wg-bubble-user' : ''}${isCodex ? ' wg-bubble-codex' : ''}${isGemini ? ' wg-bubble-gemini' : ''}` },
             h(Markdown, { text })),
           hasAttachments && h(AttachmentList, { attachments, t }),
+          hasThinking && h(ThinkingBlock, {
+            id: `${message.id}-thinking`, text: thinkingText, t, open: thinkingOpen === true,
+            onToggle: typeof onToggleThinking === 'function' ? () => onToggleThinking(message.id) : null,
+          }),
           isUser && recallConfirm && h('div', { className: 'wg-recall-confirm', role: 'group', 'aria-label': t('message.recall') },
             h('div', { className: 'wg-recall-confirm-text' }, t('message.recallHint')),
             h('div', { className: 'wg-recall-confirm-actions' },
@@ -1130,8 +1459,8 @@ window.__ModuleLoader__.load({
       .wg-title { margin:0; font-size:17px; font-weight:600; line-height:1.35; letter-spacing:.01em; }
       .wg-subtitle { margin-top:2px; color:var(--dsw-alias-label-secondary); font-size:12px; }
       .wg-header-right { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px; min-width:0; }
-      .wg-rail-toggle { display:none; align-items:center; height:32px; padding:0 10px; border:1px solid var(--dsw-alias-border-l1); border-radius:9px; background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; cursor:pointer; }
-      .wg-rail-toggle:hover { border-color:color-mix(in srgb, var(--dsw-alias-brand-primary) 40%, var(--dsw-alias-border-l1)); color:var(--dsw-alias-brand-primary); }
+      .wg-rail-toggle, .wg-sessions-toggle { display:none; align-items:center; height:32px; padding:0 10px; border:1px solid var(--dsw-alias-border-l1); border-radius:9px; background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; cursor:pointer; }
+      .wg-rail-toggle:hover, .wg-sessions-toggle:hover { border-color:color-mix(in srgb, var(--dsw-alias-brand-primary) 40%, var(--dsw-alias-border-l1)); color:var(--dsw-alias-brand-primary); }
       .wg-members { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
       .wg-member { display:flex; align-items:center; gap:8px; min-height:38px; padding:5px 11px 5px 7px; border:1px solid var(--dsw-alias-border-l1); border-radius:12px; background:var(--dsw-alias-bg-layer-1); }
       .wg-member-text { min-width:0; }
@@ -1155,6 +1484,57 @@ window.__ModuleLoader__.load({
       .wg-banner-dot { width:7px; height:7px; margin-top:5px; border-radius:50%; flex:none; background:var(--dsw-alias-state-warn-primary); }
       .wg-banner-error .wg-banner-dot { background:var(--dsw-alias-state-error-primary); }
       .wg-connect-note { flex:none; padding:5px 22px; color:var(--dsw-alias-label-secondary); font-size:11px; }
+      .wg-sessions { flex:none; display:flex; flex-direction:column; width:232px; min-height:0; border-right:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); }
+      .wg-sessions-inner { display:flex; flex:1; flex-direction:column; gap:7px; min-height:0; overflow-y:auto; padding:14px 10px 16px; scrollbar-width:thin; scrollbar-color:var(--dsw-alias-border-l2) transparent; }
+      .wg-sessions-head { display:flex; align-items:center; gap:6px; padding:0 2px; }
+      .wg-session-title { margin:0; color:var(--dsw-alias-label-secondary); font-size:11px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; }
+      .wg-session-count { display:inline-flex; align-items:center; justify-content:center; min-width:18px; height:17px; padding:0 5px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font-size:10px; line-height:17px; }
+      .wg-session-new { display:flex; align-items:center; justify-content:center; gap:5px; width:100%; height:30px; padding:0 8px; border:1px dashed color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, var(--dsw-alias-border-l2)); border-radius:9px; background:color-mix(in srgb, var(--dsw-alias-brand-primary) 5%, var(--dsw-alias-bg-base)); color:var(--dsw-alias-brand-primary); font:inherit; font-size:11.5px; font-weight:600; cursor:pointer; }
+      .wg-session-new:hover:not(:disabled) { background:color-mix(in srgb, var(--dsw-alias-brand-primary) 11%, var(--dsw-alias-bg-base)); border-color:var(--dsw-alias-brand-primary); }
+      .wg-session-new:disabled { opacity:.5; cursor:default; }
+      .wg-session-new-plus { font-size:14px; font-weight:500; line-height:1; }
+      .wg-session-error { padding:6px 8px; border:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, var(--dsw-alias-border-l1)); border-radius:8px; background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 7%, var(--dsw-alias-bg-layer-1)); color:var(--dsw-alias-state-error-primary); font-size:10.5px; line-height:1.45; overflow-wrap:anywhere; }
+      .wg-session-busy-hint { padding:1px 3px; color:var(--dsw-alias-state-warn-primary); font-size:10px; line-height:1.45; }
+      .wg-session-list { list-style:none; display:flex; flex-direction:column; gap:5px; margin:0; padding:0; }
+      .wg-session-item { position:relative; display:flex; align-items:center; gap:2px; min-width:0; border:1px solid transparent; border-radius:10px; background:transparent; transition:background 120ms ease, border-color 120ms ease; }
+      .wg-session-item:hover { background:var(--dsw-alias-bg-layer-2); }
+      .wg-session-item.wg-session-active { border-color:color-mix(in srgb, var(--dsw-alias-brand-primary) 36%, var(--dsw-alias-border-l1)); background:color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, var(--dsw-alias-bg-base)); box-shadow:inset 2px 0 0 var(--dsw-alias-brand-primary); }
+      .wg-session-item.wg-session-active:hover { background:color-mix(in srgb, var(--dsw-alias-brand-primary) 11%, var(--dsw-alias-bg-base)); }
+      .wg-session-main { flex:1; min-width:0; display:flex; flex-direction:column; align-items:flex-start; gap:2px; padding:7px 4px 7px 9px; border:0; border-radius:9px; background:transparent; color:var(--dsw-alias-label-primary); font:inherit; text-align:left; cursor:pointer; }
+      .wg-session-main:disabled { cursor:default; opacity:.62; }
+      .wg-session-name { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; line-height:1.4; }
+      .wg-session-active .wg-session-name { font-weight:600; }
+      .wg-session-sub { display:flex; flex-wrap:wrap; align-items:center; gap:4px 5px; min-width:0; color:var(--dsw-alias-label-secondary); font-size:10px; line-height:1.35; }
+      .wg-session-meta { white-space:nowrap; }
+      .wg-session-badge { display:inline-flex; align-items:center; gap:3px; min-height:16px; padding:0 5px; border-radius:999px; font-size:9.5px; font-weight:600; line-height:16px; white-space:nowrap; }
+      .wg-session-badge-running { color:var(--dsw-alias-brand-primary); background:color-mix(in srgb, var(--dsw-alias-brand-primary) 11%, transparent); }
+      .wg-session-badge-waiting { color:var(--dsw-alias-state-warn-primary); background:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent); }
+      .wg-session-badge-queued { color:var(--dsw-alias-label-secondary); background:color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent); }
+      .wg-session-badge-dot { width:5px; height:5px; border-radius:50%; background:currentColor; flex:none; }
+      .wg-session-badge-running .wg-session-badge-dot { animation:wg-pulse 1.1s ease-in-out infinite; }
+      .wg-session-actions { flex:none; display:flex; align-items:center; gap:0; padding-right:3px; opacity:.55; transition:opacity 120ms ease; }
+      .wg-session-item:hover .wg-session-actions, .wg-session-item:focus-within .wg-session-actions, .wg-session-item.wg-session-active .wg-session-actions { opacity:1; }
+      .wg-session-icon { display:grid; place-items:center; width:22px; height:22px; padding:0; border:0; border-radius:6px; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; }
+      .wg-session-icon:hover:not(:disabled) { color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-2); }
+      .wg-session-icon-danger:hover:not(:disabled) { color:var(--dsw-alias-state-error-primary); background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent); }
+      .wg-session-icon:disabled { opacity:.35; cursor:default; }
+      .wg-session-editing { padding:6px; align-items:stretch; }
+      .wg-session-rename-form { flex:1; min-width:0; display:flex; flex-direction:column; gap:5px; }
+      .wg-session-rename-input { width:100%; height:28px; padding:0 7px; border:1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 50%, var(--dsw-alias-border-l2)); border-radius:7px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); font:inherit; font-size:11.5px; }
+      .wg-session-rename-input::placeholder { color:var(--dsw-alias-label-secondary); opacity:.85; }
+      .wg-session-rename-input:disabled { opacity:.6; cursor:default; }
+      .wg-session-rename-actions, .wg-session-confirm-actions { display:flex; align-items:center; justify-content:flex-end; gap:5px; }
+      .wg-session-save, .wg-session-cancel, .wg-session-danger { min-height:24px; padding:0 8px; border-radius:7px; font:inherit; font-size:10.5px; cursor:pointer; }
+      .wg-session-save { border:1px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 40%, var(--dsw-alias-border-l2)); background:color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, var(--dsw-alias-bg-base)); color:var(--dsw-alias-brand-primary); font-weight:600; }
+      .wg-session-save:hover:not(:disabled) { background:color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, var(--dsw-alias-bg-base)); }
+      .wg-session-cancel { border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); }
+      .wg-session-danger { border:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, var(--dsw-alias-border-l2)); background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, var(--dsw-alias-bg-base)); color:var(--dsw-alias-state-error-primary); font-weight:600; }
+      .wg-session-danger:hover:not(:disabled) { background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, var(--dsw-alias-bg-base)); }
+      .wg-session-save:disabled, .wg-session-cancel:disabled, .wg-session-danger:disabled { opacity:.5; cursor:default; }
+      .wg-session-confirm { flex:1; min-width:0; display:flex; flex-direction:column; gap:6px; }
+      .wg-session-confirm-text { color:var(--dsw-alias-label-primary); font-size:10.5px; line-height:1.45; overflow-wrap:anywhere; }
+      .wg-session-empty { padding:8px 4px; color:var(--dsw-alias-label-secondary); font-size:10.5px; line-height:1.45; }
+      .wg-sessions-backdrop { display:none; }
       .wg-layout { position:relative; display:flex; flex:1; min-height:0; min-width:0; }
       .wg-chat { position:relative; display:flex; flex:1; flex-direction:column; min-width:0; min-height:0; }
       .wg-jump { position:absolute; left:50%; bottom:88px; z-index:3; transform:translateX(-50%); height:28px; padding:0 12px; border:1px solid var(--dsw-alias-border-l2); border-radius:999px; background:var(--dsw-alias-bg-overlay); color:var(--dsw-alias-label-primary); font:inherit; font-size:11px; cursor:pointer; box-shadow:0 4px 14px color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent); }
@@ -1216,8 +1596,51 @@ window.__ModuleLoader__.load({
       .wg-process-toggle:hover { color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-2); }
       .wg-process-toggle:focus-visible, .wg-text-button:focus-visible, .wg-switch:focus-visible, .wg-send:focus-visible, .wg-example:focus-visible, .wg-mention:focus-visible, .wg-change:focus-visible, .wg-rail-toggle:focus-visible, .wg-jump:focus-visible, .wg-import-tab:focus-visible, .wg-import-go:focus-visible, .wg-import-search:focus-visible, .wg-import-handoff input:focus-visible, .wg-import-retry:focus-visible, .wg-model-select:focus-visible, .wg-model-preset:focus-visible, .wg-recall-trigger:focus-visible, .wg-recall-yes:focus-visible, .wg-recall-cancel:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; }
       .wg-attach-button:focus-visible, .wg-pending-remove:focus-visible, .wg-attachment-image-link:focus-visible, .wg-attachment-video:focus-visible, .wg-attachment-file:focus-visible, .wg-key-input:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; }
+      .wg-sessions-toggle:focus-visible, .wg-session-new:focus-visible, .wg-session-main:focus-visible, .wg-session-icon:focus-visible, .wg-session-rename-input:focus-visible, .wg-session-save:focus-visible, .wg-session-cancel:focus-visible, .wg-session-danger:focus-visible, .wg-live-toggle:focus-visible, .wg-thinking-toggle:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; }
       .wg-process { max-height:250px; overflow:auto; margin-top:2px; padding:8px 10px; border:1px solid var(--dsw-alias-border-l1); border-radius:8px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-secondary); font-family:ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size:11px; line-height:1.55; }
       .wg-process-line { white-space:pre-wrap; overflow-wrap:anywhere; }
+      .wg-thinking-wrap { margin-top:5px; max-width:100%; }
+      .wg-thinking-toggle { display:inline-flex; align-items:center; gap:3px; height:22px; padding:0 4px; border:0; border-radius:6px; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; font:inherit; font-size:11px; }
+      .wg-thinking-toggle:hover { color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-2); }
+      .wg-thinking-count { margin-left:2px; color:var(--dsw-alias-label-secondary); font-size:10px; opacity:.8; }
+      .wg-thinking { margin-top:2px; padding:8px 10px; border:1px dashed var(--dsw-alias-border-l2); border-radius:8px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-secondary); }
+      .wg-thinking[hidden] { display:none; }
+      .wg-thinking-text { max-height:340px; overflow-y:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:11px; line-height:1.55; scrollbar-width:thin; scrollbar-color:var(--dsw-alias-border-l2) transparent; }
+      .wg-live { display:flex; flex-direction:column; gap:8px; margin-top:2px; }
+      .wg-live-region-head { display:flex; align-items:center; gap:6px; padding:0 2px; color:var(--dsw-alias-label-secondary); font-size:10.5px; font-weight:600; letter-spacing:.03em; }
+      .wg-live-region-dot { width:6px; height:6px; border-radius:50%; flex:none; background:var(--dsw-alias-brand-primary); animation:wg-pulse 1.1s ease-in-out infinite; }
+      .wg-live-section { border:1px solid var(--dsw-alias-border-l1); border-radius:12px; background:var(--dsw-alias-bg-layer-1); overflow:hidden; }
+      .wg-live-deepseek { border-left:2px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, var(--dsw-alias-border-l1)); }
+      .wg-live-codex { border-left:2px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 55%, var(--dsw-alias-border-l1)); }
+      .wg-live-gemini { border-left:2px solid color-mix(in srgb, var(--wg-gemini) 58%, var(--dsw-alias-border-l1)); }
+      .wg-live-head { display:flex; align-items:flex-start; gap:8px; padding:8px 9px; }
+      .wg-live-heading { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+      .wg-live-name-row { display:flex; flex-wrap:wrap; align-items:center; gap:5px 7px; min-width:0; }
+      .wg-live-name { font-size:12px; font-weight:600; line-height:1.35; }
+      .wg-live-status { display:inline-flex; align-items:center; gap:4px; color:var(--dsw-alias-label-secondary); font-size:10.5px; line-height:1.35; }
+      .wg-live-dots { display:inline-flex; gap:2px; }
+      .wg-live-dots span { width:3px; height:3px; border-radius:50%; background:var(--dsw-alias-brand-primary); animation:wg-pulse 1.1s ease-in-out infinite; }
+      .wg-live-dots span:nth-child(2) { animation-delay:.15s; }
+      .wg-live-dots span:nth-child(3) { animation-delay:.3s; }
+      .wg-live-codex .wg-live-dots span { background:var(--dsw-alias-state-warn-primary); }
+      .wg-live-gemini .wg-live-dots span { background:var(--wg-gemini); }
+      .wg-live-sub { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 7px; min-width:0; color:var(--dsw-alias-label-secondary); font-size:10.5px; line-height:1.4; }
+      .wg-live-title-text { color:var(--dsw-alias-label-primary); overflow-wrap:anywhere; }
+      .wg-live-progress { overflow-wrap:anywhere; }
+      .wg-live-time { color:var(--dsw-alias-label-secondary); font-size:10px; white-space:nowrap; }
+      .wg-live-toggle { flex:none; display:inline-flex; align-items:center; gap:2px; height:22px; padding:0 4px; border:0; border-radius:6px; background:transparent; color:var(--dsw-alias-label-secondary); font:inherit; font-size:10.5px; cursor:pointer; }
+      .wg-live-toggle:hover { color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-2); }
+      .wg-live-body { display:flex; flex-direction:column; gap:7px; padding:0 9px 9px 45px; }
+      .wg-live-block { min-width:0; }
+      .wg-live-label { margin-bottom:3px; color:var(--dsw-alias-label-secondary); font-size:10px; font-weight:600; letter-spacing:.02em; }
+      .wg-live-count { display:inline-flex; align-items:center; justify-content:center; min-width:16px; height:15px; padding:0 4px; margin-left:3px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font-size:9px; font-weight:600; }
+      .wg-live-thinking-text { padding:7px 9px; border:1px dashed var(--dsw-alias-border-l2); border-radius:8px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-secondary); font-size:11px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; }
+      .wg-live-tool-list { display:flex; flex-direction:column; gap:3px; }
+      .wg-live-tool { display:flex; align-items:flex-start; gap:6px; padding:4px 7px; border:1px solid var(--dsw-alias-border-l1); border-radius:7px; background:var(--dsw-alias-bg-base); font-size:10.5px; line-height:1.45; }
+      .wg-live-tool-index { flex:none; min-width:15px; color:var(--dsw-alias-label-secondary); font-size:9.5px; text-align:right; }
+      .wg-live-tool-text { min-width:0; color:var(--dsw-alias-label-primary); font-family:ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size:10.5px; white-space:pre-wrap; overflow-wrap:anywhere; }
+      .wg-live-answer-text { font-size:12.5px; line-height:1.55; overflow-wrap:anywhere; }
+      .wg-live-waiting { padding:5px 0 1px; color:var(--dsw-alias-label-secondary); font-size:11px; }
       .wg-system-row { display:flex; justify-content:center; }
       .wg-system-line { display:inline-flex; align-items:center; flex-wrap:wrap; justify-content:center; gap:6px; max-width:92%; padding:3px 9px; border-radius:999px; color:var(--dsw-alias-label-secondary); background:var(--dsw-alias-bg-layer-1); font-size:11px; text-align:center; }
       .wg-system-error { color:var(--dsw-alias-state-error-primary); background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 7%, var(--dsw-alias-bg-layer-1)); }
@@ -1397,10 +1820,13 @@ window.__ModuleLoader__.load({
       @keyframes wg-breathe { 0%,100% { opacity:.6; } 50% { opacity:1; } }
       .wg-load-error { max-width:460px; text-align:center; }
       .wg-load-error button { margin-top:10px; height:30px; padding:0 12px; border:1px solid var(--dsw-alias-border-l2); border-radius:8px; background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; cursor:pointer; }
-      @media (max-width: 1040px) { .wg-rail { width:270px; } }
+      @media (max-width: 1040px) { .wg-rail { width:270px; } .wg-sessions { width:204px; } }
       @media (max-width: 820px) {
         .wg-header { padding:28px 16px 12px; }
-        .wg-rail-toggle { display:inline-flex; }
+        .wg-rail-toggle, .wg-sessions-toggle { display:inline-flex; }
+        .wg-sessions { display:none; position:absolute; top:0; left:0; bottom:0; z-index:6; width:min(280px, 82vw); border-right:1px solid var(--dsw-alias-border-l1); box-shadow:10px 0 28px color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent); }
+        .wg-sessions.wg-sessions-open { display:flex; }
+        .wg-sessions-backdrop { display:block; position:absolute; inset:0; z-index:5; padding:0; border:0; background:color-mix(in srgb, var(--dsw-alias-bg-base) 62%, transparent); cursor:default; }
         .wg-rail { display:none; position:absolute; top:0; right:0; bottom:0; z-index:6; width:min(320px, 88vw); padding:16px 14px 24px; border-left:1px solid var(--dsw-alias-border-l1); box-shadow:-10px 0 28px color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent); }
         .wg-rail.wg-rail-open { display:block; }
         .wg-rail-backdrop { display:block; position:absolute; inset:0; z-index:5; padding:0; border:0; background:color-mix(in srgb, var(--dsw-alias-bg-base) 62%, transparent); cursor:default; }
@@ -1409,7 +1835,7 @@ window.__ModuleLoader__.load({
         .wg-banner { margin-left:16px; margin-right:16px; }
         .wg-connect-note { padding-left:16px; padding-right:16px; }
       }
-      @media (max-width: 520px) { .wg-member { padding-right:8px; } .wg-member-extra { display:none; } .wg-message-main { max-width:calc(100% - 36px); } .wg-pending-name { max-width:120px; } .wg-title { font-size:15px; } }
+      @media (max-width: 520px) { .wg-member { padding-right:8px; } .wg-member-extra { display:none; } .wg-message-main { max-width:calc(100% - 36px); } .wg-pending-name { max-width:120px; } .wg-live-body { padding-left:9px; } .wg-title { font-size:15px; } }
       @media (prefers-reduced-motion: reduce) { .wg-root * { animation-duration:.01ms !important; transition-duration:.01ms !important; } }
     `
 
@@ -2023,8 +2449,16 @@ window.__ModuleLoader__.load({
       const [recallBusy, setRecallBusy] = useState(null)
       const [taskBusy, setTaskBusy] = useState(null)
       const [expanded, setExpanded] = useState({})
+      const [expandedThinking, setExpandedThinking] = useState({})
       const [stick, setStick] = useState(true)
       const [railOpen, setRailOpen] = useState(false)
+      const [sessionsOpen, setSessionsOpen] = useState(false)
+      const [sessionBusy, setSessionBusy] = useState(null)
+      const [sessionError, setSessionError] = useState(null)
+      const [renamingId, setRenamingId] = useState(null)
+      const [renameDraft, setRenameDraft] = useState('')
+      const [confirmDeleteId, setConfirmDeleteId] = useState(null)
+      const [liveOpen, setLiveOpen] = useState({})
       const scrollerRef = useRef(null)
       const inputRef = useRef(null)
       const pickerRef = useRef(null)
@@ -2039,12 +2473,45 @@ window.__ModuleLoader__.load({
       const quota = state ? state.quota : null
       const deepseekWorking = member && member.deepseek && (member.deepseek.status === 'running' || member.deepseek.status === 'starting')
       const geminiWorking = Boolean(member && member.gemini && member.gemini.status === 'working')
+      const sessionList = normalizeSessionList(state, t)
+      const activeSession = sessionList.find(item => item.active) || null
+      const activeSessionId = activeSession !== null ? activeSession.id : ''
+      const sessionsSupported = Boolean(state && (Array.isArray(state.sessions) || typeof state.activeSessionId === 'string'))
+      const live = state && state.live && typeof state.live === 'object' ? state.live : null
+      const liveAgentOrder = ['deepseek', 'codex', 'gemini']
+      const activeLiveAgents = live === null
+        ? []
+        : liveAgentOrder.filter(agent => live[agent] && typeof live[agent] === 'object' && live[agent].active === true)
+      const liveActive = activeLiveAgents.length > 0
+      const liveDeepseekActive = activeLiveAgents.includes('deepseek')
+      const liveGeminiActive = activeLiveAgents.includes('gemini')
+      const liveSignature = activeLiveAgents.map((agent) => {
+        const item = live[agent]
+        const tools = Array.isArray(item.tools) ? item.tools.map(tool => liveToolLabel(tool)).filter(label => label !== '') : []
+        return [
+          agent,
+          typeof item.status === 'string' ? item.status : '',
+          typeof item.thinking === 'string' ? item.thinking.length : 0,
+          typeof item.text === 'string' ? item.text.length : 0,
+          tools.join('|'),
+          typeof item.progress === 'string' ? item.progress : '',
+          typeof item.title === 'string' ? item.title : '',
+          Number.isFinite(item.updatedAt) ? item.updatedAt : '',
+        ].join('~')
+      }).join('||')
+      // Session RPCs are blocked by the host while the DeepSeek lead or Gemini is
+      // actively working (Codex tasks keep running in the background and do not
+      // block switching). "starting" alone is not an active turn.
+      const deepseekSessionBusy = Boolean(member && member.deepseek && member.deepseek.status === 'running')
+      const geminiSessionBusy = Boolean(member && member.gemini && (member.gemini.status === 'working' || Number(member.gemini.queued) > 0))
+      const aiSessionBlocked = Boolean(deepseekSessionBusy || geminiSessionBusy || liveDeepseekActive || liveGeminiActive)
+      const sessionLocked = sessionBusy !== null || sending || recallBusy !== null || taskBusy !== null || actionBusy !== null
 
       useEffect(() => {
         if (!stick) return
         const scroller = scrollerRef.current
         if (scroller !== null) scroller.scrollTop = scroller.scrollHeight
-      }, [lastSeq, stick, deepseekWorking, geminiWorking, pending.length])
+      }, [lastSeq, stick, deepseekWorking, geminiWorking, pending.length, liveSignature, activeSessionId, messages.length])
 
       useEffect(() => {
         pendingRef.current = pending
@@ -2318,14 +2785,280 @@ window.__ModuleLoader__.load({
         if (scroller !== null) scroller.scrollTop = scroller.scrollHeight
       }
 
+      const resetForSessionChange = () => {
+        revokeObjectUrls(pending)
+        setPending([])
+        setDraft('')
+        setExpanded({})
+        setExpandedThinking({})
+        setRecallTarget(null)
+        setActionError(null)
+        dragDepthRef.current = 0
+        setDragActive(false)
+        setStick(true)
+      }
+
+      const toggleThinking = (id) => {
+        setExpandedThinking((current) => {
+          const next = { ...current }
+          if (next[id]) delete next[id]
+          else next[id] = true
+          return next
+        })
+      }
+
+      const toggleLive = (agent) => {
+        setLiveOpen(current => ({ ...current, [agent]: current[agent] === false ? true : false }))
+      }
+
+      const switchSession = async (sessionId) => {
+        if (sessionId === '' || sessionId === activeSessionId || sessionLocked || aiSessionBlocked) return
+        setSessionBusy(`switch:${sessionId}`)
+        setSessionError(null)
+        setRenamingId(null)
+        setRenameDraft('')
+        setConfirmDeleteId(null)
+        let result
+        try {
+          result = await bridge.rpc('sessionSwitch', { sessionId })
+        } catch (error) {
+          result = { ok: false, error: { code: 'workgroup/transport', message: errorMessage(error) } }
+        }
+        if (result && result.ok === true && result.value && typeof result.value === 'object') {
+          setState(result.value)
+          setSessionError(null)
+          resetForSessionChange()
+          setSessionsOpen(false)
+        } else {
+          setSessionError(sessionErrorText(result, t))
+        }
+        setSessionBusy(null)
+      }
+
+      const createSession = async () => {
+        if (sessionLocked || aiSessionBlocked) return
+        setSessionBusy('create')
+        setSessionError(null)
+        setRenamingId(null)
+        setRenameDraft('')
+        setConfirmDeleteId(null)
+        let result
+        try {
+          result = await bridge.rpc('sessionCreate', {})
+        } catch (error) {
+          result = { ok: false, error: { code: 'workgroup/transport', message: errorMessage(error) } }
+        }
+        if (result && result.ok === true && result.value && typeof result.value === 'object') {
+          const nextActive = resolveActiveSessionId(result.value)
+          setState(result.value)
+          setSessionError(null)
+          if (nextActive !== '' && nextActive !== activeSessionId) {
+            resetForSessionChange()
+            setSessionsOpen(false)
+          }
+        } else {
+          setSessionError(sessionErrorText(result, t))
+        }
+        setSessionBusy(null)
+      }
+
+      const beginRename = (session) => {
+        if (sessionLocked) return
+        setSessionError(null)
+        setConfirmDeleteId(null)
+        setRenamingId(session.id)
+        setRenameDraft(session.name)
+      }
+
+      const cancelRename = () => {
+        setRenamingId(null)
+        setRenameDraft('')
+        setSessionError(null)
+      }
+
+      const submitRename = async (session) => {
+        if (sessionLocked) return
+        const name = renameDraft.trim()
+        if (name === '') {
+          setSessionError(t('sessions.nameRequired'))
+          return
+        }
+        if (name === session.name) {
+          cancelRename()
+          return
+        }
+        setSessionBusy(`rename:${session.id}`)
+        setSessionError(null)
+        let result
+        try {
+          result = await bridge.rpc('sessionRename', { sessionId: session.id, name })
+        } catch (error) {
+          result = { ok: false, error: { code: 'workgroup/transport', message: errorMessage(error) } }
+        }
+        if (result && result.ok === true && result.value && typeof result.value === 'object') {
+          setState(result.value)
+          setSessionError(null)
+          setRenamingId(null)
+          setRenameDraft('')
+        } else {
+          setSessionError(sessionErrorText(result, t))
+        }
+        setSessionBusy(null)
+      }
+
+      const requestDelete = (session) => {
+        if (sessionLocked || aiSessionBlocked) return
+        setSessionError(null)
+        setRenamingId(null)
+        setRenameDraft('')
+        setConfirmDeleteId(session.id)
+      }
+
+      const cancelDelete = () => {
+        setConfirmDeleteId(null)
+        setSessionError(null)
+      }
+
+      const confirmDelete = async (session) => {
+        if (sessionLocked || aiSessionBlocked) return
+        setSessionBusy(`delete:${session.id}`)
+        setSessionError(null)
+        let result
+        try {
+          result = await bridge.rpc('sessionDelete', { sessionId: session.id })
+        } catch (error) {
+          result = { ok: false, error: { code: 'workgroup/transport', message: errorMessage(error) } }
+        }
+        if (result && result.ok === true && result.value && typeof result.value === 'object') {
+          const nextActive = resolveActiveSessionId(result.value)
+          setState(result.value)
+          setSessionError(null)
+          setConfirmDeleteId(null)
+          setRenamingId(null)
+          setRenameDraft('')
+          if (session.active || (nextActive !== '' && nextActive !== activeSessionId)) resetForSessionChange()
+        } else {
+          setSessionError(sessionErrorText(result, t))
+        }
+        setSessionBusy(null)
+      }
+
+      const renderSessionItem = (session) => {
+        const runningCount = sessionFlagCount(session.running)
+        const waitingCount = sessionFlagCount(session.waiting)
+        const queuedCount = sessionFlagCount(session.queued)
+        const badges = []
+        if (runningCount > 0) {
+          badges.push(h('span', { key: 'running', className: 'wg-session-badge wg-session-badge-running' },
+            h('span', { className: 'wg-session-badge-dot', 'aria-hidden': true }),
+            runningCount > 1 ? `${t('sessions.badge.running')} ${runningCount}` : t('sessions.badge.running')))
+        }
+        if (waitingCount > 0) {
+          badges.push(h('span', { key: 'waiting', className: 'wg-session-badge wg-session-badge-waiting' },
+            waitingCount > 1 ? `${t('sessions.badge.waiting')} ${waitingCount}` : t('sessions.badge.waiting')))
+        }
+        if (queuedCount > 0) {
+          badges.push(h('span', { key: 'queued', className: 'wg-session-badge wg-session-badge-queued' },
+            queuedCount > 1 ? `${t('sessions.badge.queued')} ${queuedCount}` : t('sessions.badge.queued')))
+        }
+        const metaParts = [
+          h('span', { key: 'count', className: 'wg-session-meta' }, t('sessions.messages', { n: session.messageCount })),
+        ]
+        const updated = session.updatedAt > 0 ? formatDayTime(session.updatedAt) : ''
+        if (updated !== '') metaParts.push(h('span', { key: 'time', className: 'wg-session-meta' }, `· ${updated}`))
+        if (confirmDeleteId === session.id) {
+          const deleting = sessionBusy === `delete:${session.id}`
+          return h('li', { key: session.id, className: `wg-session-item wg-session-editing${session.active ? ' wg-session-active' : ''}` },
+            h('div', { className: 'wg-session-confirm' },
+              h('div', { className: 'wg-session-confirm-text' }, t('sessions.deleteConfirm', { name: session.name })),
+              h('div', { className: 'wg-session-confirm-actions' },
+                h('button', {
+                  type: 'button', className: 'wg-session-cancel', disabled: sessionBusy !== null,
+                  onClick: cancelDelete,
+                }, t('sessions.cancel')),
+                h('button', {
+                  type: 'button', className: 'wg-session-danger', disabled: sessionBusy !== null || aiSessionBlocked,
+                  onClick: () => { void confirmDelete(session) },
+                }, deleting ? t('sessions.deleting') : t('sessions.delete')))))
+        }
+        if (renamingId === session.id) {
+          const saving = sessionBusy === `rename:${session.id}`
+          return h('li', { key: session.id, className: `wg-session-item wg-session-editing${session.active ? ' wg-session-active' : ''}` },
+            h('form', {
+              className: 'wg-session-rename-form',
+              onSubmit: (event) => { event.preventDefault(); void submitRename(session) },
+            },
+            h('input', {
+              className: 'wg-session-rename-input', type: 'text', value: renameDraft,
+              placeholder: t('sessions.renamePlaceholder'),
+              'aria-label': t('sessions.renameNamed', { name: session.name }),
+              autoFocus: true, spellCheck: false, maxLength: 60, disabled: sessionBusy !== null,
+              onFocus: (event) => { if (event.target && typeof event.target.select === 'function') event.target.select() },
+              onChange: (event) => setRenameDraft(event.target.value),
+              onKeyDown: (event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  if (sessionBusy === null) cancelRename()
+                }
+              },
+            }),
+            h('div', { className: 'wg-session-rename-actions' },
+              h('button', {
+                type: 'button', className: 'wg-session-cancel', disabled: sessionBusy !== null,
+                onClick: cancelRename,
+              }, t('sessions.cancel')),
+              h('button', {
+                type: 'submit', className: 'wg-session-save', disabled: sessionBusy !== null,
+              }, saving ? t('sessions.saving') : t('sessions.save')))))
+        }
+        const switchBlocked = !session.active && (sessionLocked || aiSessionBlocked)
+        let mainTitle
+        if (!session.active && aiSessionBlocked) mainTitle = t('sessions.busySwitch')
+        else if (session.workspace !== '') mainTitle = session.workspace
+        return h('li', { key: session.id, className: `wg-session-item${session.active ? ' wg-session-active' : ''}` },
+          h('button', {
+            type: 'button', className: 'wg-session-main',
+            'aria-current': session.active ? 'page' : undefined,
+            'aria-label': session.active ? t('sessions.current', { name: session.name }) : t('sessions.switchTo', { name: session.name }),
+            title: mainTitle,
+            disabled: switchBlocked,
+            onClick: () => {
+              if (session.active) {
+                setSessionsOpen(false)
+                return
+              }
+              void switchSession(session.id)
+            },
+          },
+          h('span', { className: 'wg-session-name' }, session.name),
+          h('span', { className: 'wg-session-sub' }, badges, metaParts)),
+          h('div', { className: 'wg-session-actions' },
+            h('button', {
+              type: 'button', className: 'wg-session-icon',
+              'aria-label': t('sessions.renameNamed', { name: session.name }), title: t('sessions.rename'),
+              disabled: sessionLocked,
+              onClick: () => beginRename(session),
+            }, h(PencilIcon, { size: 12 })),
+            h('button', {
+              type: 'button', className: 'wg-session-icon wg-session-icon-danger',
+              'aria-label': t('sessions.deleteNamed', { name: session.name }), title: t('sessions.delete'),
+              disabled: sessionLocked || aiSessionBlocked,
+              onClick: () => requestDelete(session),
+            }, h(TrashIcon, { size: 12 }))))
+      }
+
       if (loading || state === null) {
         return h('div', { className: 'wg-root' },
           h('style', null, CSS),
           h(LoadingScreen, { t, error: connectionError, onRetry: reload }))
       }
 
-      const title = state.room && state.room.name ? state.room.name : t('page.title.fallback')
-      const workspace = state.room ? state.room.workspace : ''
+      const title = activeSession !== null && activeSession.name !== ''
+        ? activeSession.name
+        : (state.room && state.room.name ? state.room.name : t('page.title.fallback'))
+      const workspace = state.room && state.room.workspace
+        ? state.room.workspace
+        : (activeSession !== null ? activeSession.workspace : '')
       const hasActiveTask = tasks.some(task => ['queued', 'running', 'waiting_quota'].includes(task.status))
       const workspaceLocked = hasActiveTask || (member && member.deepseek && member.deepseek.status === 'running')
       const autoResume = Boolean(state.settings.autoResume)
@@ -2359,9 +3092,21 @@ window.__ModuleLoader__.load({
               h('h1', { className: 'wg-title' }, title),
               h('div', { className: 'wg-subtitle' }, t('page.subtitle')))),
           h('div', { className: 'wg-header-right' },
+            sessionsSupported && h('button', {
+              type: 'button', className: 'wg-sessions-toggle', 'aria-expanded': sessionsOpen, 'aria-controls': 'wg-sessions',
+              onClick: () => {
+                const next = !sessionsOpen
+                setSessionsOpen(next)
+                if (next) setRailOpen(false)
+              },
+            }, t('sessions.toggle')),
             h('button', {
               type: 'button', className: 'wg-rail-toggle', 'aria-expanded': railOpen, 'aria-controls': 'wg-rail',
-              onClick: () => setRailOpen(open => !open),
+              onClick: () => {
+                const next = !railOpen
+                setRailOpen(next)
+                if (next) setSessionsOpen(false)
+              },
             }, t('rail.toggle')),
             member && h('div', { className: 'wg-members', 'aria-live': 'polite' },
               h(MemberChip, { role: 'deepseek', status: member.deepseek.status, meta: member.deepseek, autoResume, t }),
@@ -2384,6 +3129,30 @@ window.__ModuleLoader__.load({
           h('span', null, actionError)),
         connectionError !== null && h('div', { className: 'wg-connect-note', role: 'status', 'aria-live': 'polite' }, t('page.reconnect')),
         h('div', { className: 'wg-layout' },
+          sessionsSupported && h('aside', {
+            className: `wg-sessions${sessionsOpen ? ' wg-sessions-open' : ''}`,
+            id: 'wg-sessions',
+            'aria-labelledby': 'wg-sessions-title',
+            'aria-busy': sessionBusy !== null,
+          },
+          h('div', { className: 'wg-sessions-inner' },
+            h('div', { className: 'wg-sessions-head' },
+              h('h2', { className: 'wg-session-title', id: 'wg-sessions-title' }, t('sessions.title')),
+              h('span', { className: 'wg-session-count' }, String(sessionList.length))),
+            h('button', {
+              type: 'button', className: 'wg-session-new',
+              disabled: sessionLocked || aiSessionBlocked,
+              'aria-label': t('sessions.new'),
+              onClick: () => { void createSession() },
+            },
+            h('span', { className: 'wg-session-new-plus', 'aria-hidden': true }, '+'),
+            h('span', null, sessionBusy === 'create' ? t('sessions.creating') : t('sessions.new'))),
+            sessionError !== null && h('div', { className: 'wg-session-error', role: 'alert' }, sessionError),
+            aiSessionBlocked && sessionError === null && h('div', { className: 'wg-session-busy-hint', role: 'status' }, t('sessions.busyHint')),
+            sessionList.length === 0
+              ? h('div', { className: 'wg-session-empty' }, t('sessions.empty'))
+              : h('ul', { className: 'wg-session-list', 'aria-label': t('sessions.title') },
+                sessionList.map(session => renderSessionItem(session))))),
           h('main', {
             className: 'wg-chat',
             onDragEnter: onChatDragEnter,
@@ -2409,16 +3178,19 @@ window.__ModuleLoader__.load({
                 t,
                 expanded: expanded[message.id] === true,
                 onToggleProcess: toggleProcess,
+                thinkingOpen: expandedThinking[message.id] === true,
+                onToggleThinking: toggleThinking,
                 recallConfirm: recallTarget === message.id,
                 recallBusy: recallBusy === message.id,
                 onRecallRequest: (messageId) => { setRecallTarget(messageId); setActionError(null) },
                 onRecallCancel: () => setRecallTarget(null),
                 onRecallConfirm: (messageId) => { void recallMessage(messageId) },
               })),
-              deepseekWorking && h('div', { className: 'wg-typing', role: 'status', 'aria-live': 'polite' },
+              liveActive && h(LivePanel, { live, t, openMap: liveOpen, onToggle: toggleLive }),
+              deepseekWorking && !liveDeepseekActive && h('div', { className: 'wg-typing', role: 'status', 'aria-live': 'polite' },
                 h('span', { className: 'wg-typing-dots', 'aria-hidden': true }, h('span'), h('span'), h('span')),
                 h('span', null, t('author.deepseek'), ' ', t('status.working'), '…')),
-              geminiWorking && h('div', { className: 'wg-typing wg-typing-gemini', role: 'status', 'aria-live': 'polite' },
+              geminiWorking && !liveGeminiActive && h('div', { className: 'wg-typing wg-typing-gemini', role: 'status', 'aria-live': 'polite' },
                 h('span', { className: 'wg-typing-dots', 'aria-hidden': true }, h('span'), h('span'), h('span')),
                 h('span', null, t('author.gemini'), ' ', t('status.working'), '…')))),
             !stick && h('button', {
@@ -2472,6 +3244,10 @@ window.__ModuleLoader__.load({
               h('div', { className: 'wg-drop-mark' }, h(ClipIcon, { size: 24 })),
               h('div', { className: 'wg-drop-title' }, t('composer.dropTitle')),
               h('div', { className: 'wg-drop-hint' }, t('composer.dropHint')))),
+          sessionsSupported && sessionsOpen && h('button', {
+            type: 'button', className: 'wg-sessions-backdrop', 'aria-label': t('sessions.close'),
+            onClick: () => setSessionsOpen(false),
+          }),
           railOpen && h('button', {
             type: 'button', className: 'wg-rail-backdrop', 'aria-label': t('rail.close'),
             onClick: () => setRailOpen(false),

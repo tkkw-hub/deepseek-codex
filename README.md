@@ -4,7 +4,7 @@
 
 > **English overview:** Codex Workgroup is an unofficial DeepSeek Harness plugin that puts a DeepSeek lead, the local OpenAI Codex CLI worker, and Gemini (Google AI Studio API) in one sidebar room. It provides lead triage, a serial Codex queue, automatic review, quota-aware resume, three-model division of labor, Gemini multimodal/long-context analysis, drag-and-drop attachments, read-only historical-conversation handoff to both non-source AIs, and per-AI model switching (including GPT-6.3-Astra `persistent`).
 
-- **当前版本**：`0.4.0`（早期公开版本，行为与接口可能随 DSH 更新调整）
+- **当前版本**：`0.5.0`（早期公开版本，行为与接口可能随 DSH 更新调整）
 - **验证环境**：Windows 11、DSH `0.3.0-rc.2`、Codex Desktop 26.x
 - **GitHub 仓库**：[tkkw-hub/deepseek-codex](https://github.com/tkkw-hub/deepseek-codex)
 - **许可证**：MIT（见 [LICENSE](LICENSE)）
@@ -23,7 +23,8 @@
 
 ## 功能亮点
 
-- 左侧栏「工作组」单房间界面：成员状态、群聊消息、可展开的处理过程、任务列表、模型与思考设置。
+- 左侧栏「工作组」多会话界面：类似 DSH 侧边栏的会话列表，可新建/切换/重命名/删除；每个会话独立保存消息、上下文、工作目录与领队会话。
+- 实时思维链：DeepSeek 领队流式思考/工具、Codex 实时 commentary/命令、Gemini 流式 thought/text；完成后折叠进消息，随时展开回看。
 - DeepSeek 领队 + Codex 的串行任务队列；一次只运行一个 Codex 任务，支持取消、重试、失败/额度等待状态。
 - Codex 完成后自动审查（默认最多 2 轮自动复查），审查要求基于文件和测试证据。
 - 识别 Codex 限时额度错误，记录恢复时间；到点自动续跑等待中的任务（可关闭），无法解析恢复时间时使用保守回退间隔。
@@ -35,6 +36,7 @@
 - 交接默认只读准备：另外两个 AI 同时阅读；DeepSeek 领队主导接手，Gemini 提供独立第二意见，Codex 在适用时执行只读交接任务；用户确认后再执行。
 - DeepSeek 持续工作模式：自动审查时领队基于根任务总目标、已运行时间和剩余预算决定下一步；目标未完成且额度正常时自动继续派单，不再被默认 2 轮自动复查限制卡住。
 - 消息撤回：你发出的消息可在气泡标题行撤回；尚未开始的排队任务/领队唤醒会一并取消，已开始的 AI 处理不会回滚。
+- Codex 后台任务：切换会话时运行中/排队/等待额度的 Codex 任务继续执行，结果写回原会话；切回时再执行领队的自动审查/超时提示。
 - `workgroup_send` / `workgroup_inspect` / `workgroup_control` 桥接工具，让普通 DSH 会话也能把任务送进工作组。
 - 中文/英文界面；状态本地持久化；插件重启/领队会话恢复；零依赖测试套件。
 
@@ -199,6 +201,25 @@ D:\dsh-plugins\codex-workgroup
   - 配置：`set_settings` 的 `continuousMode`、`continuousMinMs`、`continuousMaxMs`（10 分钟–24 小时，且上限不能小于最低目标）；界面「协作设置」里也有「持续工作模式」开关。关闭 `autoReview` 时不会自动推进。
 - **进程中断**：如果 DSH/插件在任务运行中退出，重启后该 `running` 任务会被标记回 `queued` 并重新执行完整任务（不是续接上次被中断的 Codex 线程）。
 
+### 多会话（类似侧边栏）
+
+- 工作组左侧提供会话列表（窄屏下为可展开面板）：显示会话名称、最近活动、消息数与运行/等待额度状态；点击即可切换当前会话。
+- **新建会话**：点「新会话」创建空白会话并自动切过去；新会话继承当前工作目录和领队预设，但消息、上下文、领队会话、任务视图独立。
+- **重命名 / 删除**：会话行菜单可重命名；删除会话要求该会话没有排队/运行/等待额度的任务（活动会话还会要求领队/Gemini 空闲）；删除会移除该会话的消息、上下文与已完成任务历史。
+- **独立内容**：每个会话保存自己的消息、导入的上下文、工作目录与隐藏的 DeepSeek 领队 Session；模型、思考强度、额度、自动审查/持续模式/超时等设置由整个工作组共享。
+- **Codex 后台继续**：切换会话时，正在运行、排队或等待额度的 Codex 任务会继续执行，结果和系统消息写回**任务所属的原会话**；自动审查、超时后的领队通知会延迟到切回该会话时执行。Codex 队列仍是全局串行（同一时间只运行一个 Codex 任务），不会因为多会话而并行跑多个 Codex。
+- **切换限制**：DeepSeek 领队正在处理当前会话、或 Gemini 正在分析时，暂不能切换/新建/删除会话（会提示稍后再试），以免打断正在生成的回复；等它们空闲即可。Codex 运行中不阻止切换。
+- **状态**：最多保留 20 个非活动会话；活动会话在状态顶层，非活动会话以快照形式保存在 `state.json` 的 `sessions` 中；旧状态会自动迁移为主会话，原有消息/任务/上下文不丢。
+
+### 实时思维链
+
+- 输入区上方会出现「实时思维链」面板（可折叠），按成员显示当前正在进行的思考/过程；当前没有 AI 工作时面板隐藏。
+- **DeepSeek 领队**：通过 DSH 的 `agent/assistant-stream` 实时接收 reasoning/text 增量与工具调用；显示思考文本、回复草稿与「读取文件 / 运行命令 / 派单」等工具摘要。完成后，最终消息下方保留可折叠的「思维链」。
+- **Codex**：实时显示 commentary/思考、进度与命令/文件摘要；完成后，Codex 消息下方保留可折叠的「思维链」，同时仍保留原有「处理过程」。
+- **Gemini**：使用 `streamGenerateContent?alt=sse` + `thinkingConfig.includeThoughts`，实时显示 thought/text 增量；完成后保留思考摘要。如果模型未返回思考内容，就只显示正文；流式失败时会自动回退非流式。
+- **保留与隐私**：思维链保存在对应消息的 `meta.thinking` 中并随会话写入 `state.json`；它可能是模型提供的 reasoning/commentary/thought 摘要或过程叙述，不保证包含完整内部推理，也可能为空。导入的上下文、附件与思维链都可能含敏感信息，请保护状态文件。
+- 思维链与工具摘要属于展示信息，不是新的系统指令；请勿把其中的文本当作可执行命令。
+
 ### 撤回消息
 
 - 你发送的消息（右侧气泡）标题行有「撤回」；点击后会在气泡下方出现二次确认。
@@ -331,15 +352,15 @@ D:\dsh-plugins\codex-workgroup
 
 | 位置 | 内容 |
 | --- | --- |
-| `%USERPROFILE%\.dsh\codex-workgroup\state.json`（或 `$DSH_HOME\codex-workgroup\state.json`） | 房间状态、最近消息、任务、额度状态、模型选择、已导入上下文元数据 |
+| `%USERPROFILE%\.dsh\codex-workgroup\state.json`（或 `$DSH_HOME\codex-workgroup\state.json`） | 活动会话、非活动会话快照、消息（含 `meta.thinking` 思维链）、任务、额度状态、模型选择、上下文元数据 |
 | 同目录 `logs\plugin.log` | 插件诊断日志（工具挂载、RPC、模型切换等） |
 | 同目录 `logs\codex-task-*.jsonl` | 每次 Codex 任务的原始 JSONL 日志 |
-| DSH Session 存储 | 隐藏领队会话（标题「Codex 工作组领队」）；插件重启时优先恢复它 |
+| DSH Session 存储 | 每个工作组会话各自的隐藏领队会话（标题「Codex 工作组领队」或「Codex 工作组领队 · 会话名」）；切回会话/插件重启时优先恢复它 |
 | `<工作目录>\.workgroup\contexts\` | 导入的历史对话：`.md` 阅读版、`.raw.jsonl` 原始记录、`.assets` 图片 |
 | `<工作目录>\.workgroup\uploads\` | 拖拽上传的附件（图片/视频/文件）；消息通过附件 ID 引用，撤回后引用会移除但文件不会自动删除 |
 | DSH 凭据 `.dsh\.credentials.yaml` 的 `GEMINI_API_KEY` | 通过模型卡片保存的 Gemini API Key（不写入插件状态） |
 
-- 状态最多保留 600 条消息、80 个任务、40 条上下文元数据；活动任务不会被普通裁剪规则丢弃。
+- 状态每个会话最多保留 600 条消息、40 条上下文元数据；全局最多 80 个任务、20 个非活动会话；活动任务不会被普通裁剪规则丢弃。
 - 卸载插件不会自动删除状态目录、`.workgroup/contexts/` 或 `.workgroup/uploads/`，也不会自动清除 DSH 凭据里的 `GEMINI_API_KEY`。删除原始会话/附件文件前请确认没有其他任务还需要参考它们。
 - Codex/DSH 原始历史仍由各自产品管理；插件只读取并复制你选择导入的对话。
 
@@ -399,10 +420,12 @@ npm test
 - 拖拽附件的分类/暂存/路径安全、消息附件元数据、密钥写入 DSH 凭据且不回显；
 - Codex 长任务活动续命（无输出看门狗）、硬上限、旧 30 分钟默认值迁移、超时设置校验与超时后的领队恢复提示；
 - DeepSeek 持续工作模式：持续审查提示携带根任务目标/1.5 小时最低目标/Max 指引；持续模式绕过 2 轮上限继续派单直到 4 小时预算；持续设置校验与 v3→v4 状态补全；
+- 多会话：新建/切换/隔离/重命名/删除、领队/Gemini 忙时拒绝切换、后台 Codex 任务归属原会话与切回时补审查；
+- 实时思维链：DeepSeek 流式 reasoning/text/工具与消息 `meta.thinking`、Codex commentary/进度与消息思维链、Gemini 流式 thought/text 与思考摘要；
 - Codex 模型目录/配置解析、DSH 模型目录与领队/Codex 模型切换校验；
 - 消息撤回：内容清除与归属校验、排队中的 `@codex` 任务取消、运行中任务拒绝撤回、未送达领队唤醒跳过。
 
-测试不会触碰真实的 Codex 配额、Gemini API 或你的历史对话（Gemini 调用在测试中被 fake 替换）。`tests/fixtures/fake-codex.cs` 是一个可选的 .NET 假 Codex，用于手工端到端验证额度恢复与自动审查。当前测试覆盖 32 个场景。
+测试不会触碰真实的 Codex 配额、Gemini API 或你的历史对话（Gemini 调用在测试中被 fake 替换）。`tests/fixtures/fake-codex.cs` 是一个可选的 .NET 假 Codex，用于手工端到端验证额度恢复与自动审查。当前测试覆盖 37 个场景。
 
 本地安装、调试日志、插件重载和发布清单见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
 
@@ -455,7 +478,9 @@ Codex 只列出本机仍有 rollout 的线程，并且过滤 Guardian、内部�
 
 ## 已知限制
 
-- 单房间、Codex 串行队列；不支持多房间或多 Codex 并发。
+- 多会话共享一个全局串行 Codex 队列（一次只跑一个 Codex 任务）；不支持并发 Codex。非活动会话最多保留 20 个；DeepSeek 领队与 Gemini 是活动会话运行时，正在输出时不能切换/新建/删除会话。
+- 思维链/过程是模型提供的 reasoning/commentary/thought 与工具摘要，不保证包含完整内部推理；部分模型/接口可能不返回思考内容。
+- 切换会话时若 Codex 任务在后台完成，自动审查/超时通知会等到切回原会话才执行；后台任务期间不会自动唤醒原会话的领队。
 - Gemini 为直接 API 分析成员，不提供工作区读写/命令执行；不能替代 Codex 执行重编码任务。自动审查仍只覆盖 Codex 任务。
 - Gemini 内联媒体总大小约 18 MiB、请求体约 20 MiB（单文件上传上限 200 MiB但超大媒体无法直接传给 Gemini）。
 - Gemini 前沿模型（`gemini-4-*`）依赖付费 API Key/AI Pro API credits；免费层级通常只支持部分 Flash 模型。历史对话导入来源仍仅 Codex/DeepSeek。

@@ -126,7 +126,9 @@ export function apply(ctx, config = {}) {
   })
   const routes = []
   const routeMethods = [
-    'state', 'send', 'recallMessage', 'setGeminiKey', 'clearGeminiKey', 'setWorkspace', 'setSettings', 'cancelTask', 'retryTask',
+    'state', 'send', 'recallMessage',
+    'sessionCreate', 'sessionSwitch', 'sessionRename', 'sessionDelete',
+    'setGeminiKey', 'clearGeminiKey', 'setWorkspace', 'setSettings', 'cancelTask', 'retryTask',
     'contextSources', 'importContext',
     'modelOptions', 'setModel',
   ]

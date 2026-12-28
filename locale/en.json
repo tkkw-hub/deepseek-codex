@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Codex workgroup",
-    "description": "Open Workgroup from the DSH sidebar to run a three-AI group with local Codex and Gemini. It supports sidebar-like multi-session conversations (create/switch/rename/delete, with Codex tasks continuing in the background) and live thinking traces for DeepSeek, Codex, and Gemini. The DeepSeek lead triages work, auto-reviews Codex results, and drives continuous multi-chunk work while Codex stays at Max effort; Codex handles complex local coding with quota-aware resume; Gemini handles images, video, PDFs, long documents, research, and second opinions. Drag files into the composer; importing a history activates both non-source AIs. Switch all three models and configure the Gemini API key. Requires local Codex Desktop and a Gemini API key; serial Codex queue."
+    "description": "Open Workgroup from the DSH sidebar to collaborate with a DeepSeek lead, local Codex CLI, and Gemini (supporting local Antigravity Google AI Pro models including Gemini 4, Orchestrator, and Claude 5.5, plus direct Gemini API). The DeepSeek lead triages work to the single best-suited model to avoid redundant multi-model execution, with multi-session support, live Chinese thinking traces, auto-review, quota-aware resume, continuous mode, attachments, and read-only history handoff."
   }
 }

@@ -4,8 +4,8 @@
 
 | 版本 | 是否支持安全修复 |
 | --- | --- |
-| 0.3.x | 是 |
-| 0.1.x–0.2.x | 否（建议升级） |
+| 0.6.x | 是 |
+| 0.1.x–0.5.x | 否（建议升级） |
 
 ## 报告安全问题
 
@@ -29,7 +29,9 @@
 - **多会话**：同一 DSH 用户可查看/切换所有工作组会话；会话不是权限或隐私隔离边界，各会话共享 DSH/Codex 权限、模型凭据与全局额度。切换会话会把当前领队句柄释放、恢复目标会话的隐藏领队 Session；Codex 后台任务按所属会话的工作目录执行，结果写回原会话；删除会话会移除其消息/上下文/终态任务记录。最多保留 20 个非活动会话。
 - **思维链与过程数据**：实时/折叠的思维链来自模型 reasoning/commentary/thought 与工具过程，可能包含文件内容、命令、业务信息或模型未公开的内部摘要；它保存在消息 `meta.thinking` 与 `state.json` 中，也会通过同源 RPC 发给浏览器。不要在工作组中处理你不想被记录到状态文件的内容；截图/分享前请先确认。
 - **DeepSeek 领队**：领队是插件创建的独立 DSH Session，继承当前 profile 的权限；工具被限制在白名单内，但这不等于沙箱。它可以把任务派给 Codex，但不能直接调用 `workgroup_control`。
-- **Gemini 成员**：直接调用 Google Gemini API，没有工作区写入或命令执行工具；但消息正文、附件媒体/文本、导入的阅读版上下文和上下文简报会发送给 Google Gemini API。API Key 存于 DSH 凭据 `GEMINI_API_KEY`，不写状态/客户端；curl 的 Key 与代理只在私有临时配置文件中，不进入命令行参数或日志。Gemini 返回内容也属于不可信模型输出，不应直接执行其中的指令。
+- **Gemini 成员（本机 Antigravity 与 Gemini API 双后端）**：
+  - **本机 Antigravity 模式（`agy:*`）**：通过本机已登录的 `agy` CLI 以 `--input-format stream-json --output-format stream-json` + `--sandbox` + 每次运行独立的私有临时 `--settings` 文件运行；通过 `permissions.deny` 禁用所有文件写入/修改、终端命令、网络/浏览器、MCP、子代理与定时工具，仅允许本地只读查看（`read_file`/`list_dir`/`grep_search`/`find_by_name`），且绝不使用 `--dangerously-skip-permissions` 或 `--mode plan`。插件绝不读取、复制或输出 Antigravity 的登录凭据/Token/Cookie，也绝不把用户主目录、`~/.dsh`、`~/.gemini`、`~/.ssh` 加入 `--add-dir`。注意：本机只读工具仍可读取当前工作区目录内的文件，并由 Antigravity 服务发往对应模型（Google Gemini 或 Anthropic Claude）推理。
+  - **Gemini API 模式**：直接调用 Google Gemini API，没有本地文件工具；消息正文、附件媒体/文本、导入的阅读版上下文会发送给 Google Gemini API。API Key 存于 DSH 凭据 `GEMINI_API_KEY`，不写状态/客户端；curl 的 Key 与代理只在私有临时配置文件中，不进入命令行参数或日志。Gemini 返回内容属于不可信模型输出，不应直接执行其中的指令。
 - **桥接工具**：`workgroup_send`、`workgroup_inspect`、`workgroup_control` 会附加到受信任的根 DSH 会话（排除 QQ 预设、子代理和工作组领队）。`workgroup_control` 能修改本地设置、取消/重试任务、导入历史对话和切换模型；只应在可信会话中使用。
 - **历史对话导入**：插件会读取本机 Codex/DSH 的历史记录，并把阅读版、原始记录（可能包含完整工具输出、推理、系统信息和图片）写入当前工作区的 `.workgroup/contexts/`。这些文件可能包含密钥或隐私数据，请勿提交到公开仓库，也不要导入你不想交给另一位 AI 的对话。
 - **上传附件**：拖入的文件/图片/视频写入 `<workspace>/.workgroup/uploads/`（已在 `.gitignore` 中忽略），并可在群聊中由同源资源路由预览/下载；路由只解析当前消息引用过的附件 ID，限制在 uploads 目录内并拒绝符号链接。撤回消息只移除引用，不删除磁盘文件；附件可能含敏感数据，请手动清理。

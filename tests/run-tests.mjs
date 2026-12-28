@@ -30,7 +30,15 @@ import {
 } from '../host/prompts.js'
 import { bridgeToolEligibility } from '../index.js'
 import { classifyUpload, resolveUploadPath, sanitizeUploadName } from '../host/uploads.js'
-import { buildGeminiContextHandoffPrompt } from '../host/prompts.js'
+import { buildGeminiContextHandoffPrompt, GEMINI_ROLE_PROMPT, LEAD_ROLE_PROMPT } from '../host/prompts.js'
+import {
+  ANTIGRAVITY_MODEL_PREFIX, READONLY_DENY_RULES, AntigravityError,
+  buildAntigravityArgs, buildAntigravityPromptPayload, buildReadonlySettings,
+  classifyAntigravityModel, createThinkingTextSplitter, extractThinkingBlocks,
+  isAntigravityModelId, isSensitiveWorkspace, parseAntigravityModelId,
+  parseAntigravityModelsOutput, parseAntigravityUsageOutput, probeAntigravity,
+  resolveAntigravityExecutable, runAntigravity,
+} from '../host/antigravity.js'
 
 const OK = (name) => console.log(`ok - ${name}`)
 
@@ -476,7 +484,10 @@ function makeEngine(options = {}) {
     get: (name) => services[name],
     on: () => () => {},
   }
-  const engine = new WorkgroupEngine(ctx, { workspace: process.cwd(), stateDir: dir, codexHome, ...(options.config ?? {}) })
+  const engine = new WorkgroupEngine(ctx, {
+    workspace: process.cwd(), stateDir: dir, codexHome, disableLocalAntigravity: true,
+    ...(options.config ?? {}),
+  })
   engine.persistNow = () => {}
   engine.schedulePump = () => {}
   engine.reviewPrompts = []
@@ -742,7 +753,7 @@ OK('worker startup retry after a transient boot-race failure')
     assert.equal(first.handoff, true)
     let lastMessage = engine.state.messages[engine.state.messages.length - 1]
     assert.equal(lastMessage.author, 'system')
-    assert.match(lastMessage.text, /已通知 DeepSeek 领队/)
+    assert.match(lastMessage.text, /DeepSeek 领队/)
     assert.equal(lastMessage.meta.contextId, first.id)
 
     engine.exportContextForImport = fakeExport('deepseek', 'session-1', '旧 DeepSeek 项目')
@@ -752,11 +763,12 @@ OK('worker startup retry after a transient boot-race failure')
     assert.equal(engine.reviewPrompts.length, 1)
     lastMessage = engine.state.messages[engine.state.messages.length - 1]
     assert.match(lastMessage.text, /未自动唤醒/)
-    assert.equal(engine.state.contexts[1].target, 'codex')
+    assert.equal(engine.state.contexts[1].target, 'deepseek')
     assert.equal(engine.state.contexts[1].handoff, false)
 
+    // Explicit Codex target creates a read-only handoff Codex task.
     engine.exportContextForImport = fakeExport('deepseek', 'session-1', '旧 DeepSeek 项目')
-    const state = await engine.importContext({ source: 'deepseek', id: 'session-1', handoff: true })
+    const state = await engine.importContext({ source: 'deepseek', id: 'session-1', handoff: true, targets: ['codex'] })
     assert.equal(engine.state.contexts.length, 3)
     assert.equal(engine.state.tasks.length, 1)
     const task = engine.state.tasks[0]
@@ -1083,16 +1095,25 @@ OK('pending lead wake is skipped when its message is recalled')
     const upload = await engine.registerUpload(Readable.from([Buffer.from('fake-png-bytes')]), { name: 'screen.png', mime: 'image/png' })
     assert.equal(upload.kind, 'image')
     assert.ok(fs.existsSync(path.join(work, upload.relPath)))
+    // Unmentioned media messages go to the DeepSeek lead first for single-model triage.
     await engine.sendUserMessage('帮我看看这张图', 'window', { attachments: [upload.id] })
+    assert.equal(engine.reviewPrompts.length, 1)
+    assert.match(engine.reviewPrompts[0], new RegExp(upload.id))
+    assert.match(engine.reviewPrompts[0], /Gemini 成员状态/)
+    assert.equal(engine.geminiRequests.length, 0)
+    const userWithImage = engine.state.messages.filter(message => message.author === 'user').at(-1)
+    assert.equal(userWithImage.meta.attachments[0].id, upload.id)
+
+    // Direct @gemini with attachment routes directly to Gemini without waking the lead.
+    const directUpload = await engine.registerUpload(Readable.from([Buffer.from('fake-png-bytes-2')]), { name: 'ui.png', mime: 'image/png' })
+    await engine.sendUserMessage('@gemini 帮我看看这张图', 'window', { attachments: [directUpload.id] })
     await engine.waitForGeminiIdle()
-    assert.equal(engine.reviewPrompts.length, 0)
+    assert.equal(engine.reviewPrompts.length, 1)
     assert.equal(engine.geminiRequests.length, 1)
     assert.equal(engine.geminiRequests[0].attachments.length, 1)
     assert.match(engine.geminiRequests[0].system, /Gemini 成员/)
     assert.match(engine.geminiRequests[0].prompt, /用户随消息附带的文件/)
     assert.ok(fs.existsSync(engine.geminiRequests[0].attachments[0].path))
-    const userWithImage = engine.state.messages.filter(message => message.author === 'user').at(-1)
-    assert.equal(userWithImage.meta.attachments[0].id, upload.id)
     const geminiReply = engine.state.messages.filter(message => message.author === 'gemini').at(-1)
     assert.equal(geminiReply.text, 'Gemini 看到了附图。')
     assert.equal(geminiReply.meta.model, 'gemini-3.5-flash')
@@ -1101,11 +1122,11 @@ OK('pending lead wake is skipped when its message is recalled')
     await engine.sendUserMessage('@gemini 给个第二意见', 'window')
     await engine.waitForGeminiIdle()
     assert.equal(engine.geminiRequests.length, 2)
-    assert.equal(engine.reviewPrompts.length, 0)
+    assert.equal(engine.reviewPrompts.length, 1)
 
     await engine.sendUserMessage('普通文本问题', 'window')
-    assert.equal(engine.reviewPrompts.length, 1)
-    assert.match(engine.reviewPrompts[0], /普通文本问题/)
+    assert.equal(engine.reviewPrompts.length, 2)
+    assert.match(engine.reviewPrompts[1], /普通文本问题/)
     assert.equal(engine.geminiRequests.length, 2)
 
     const notes = await engine.registerUpload(Readable.from([Buffer.from('hello attachment')]), { name: 'notes.txt', mime: 'text/plain' })
@@ -1121,8 +1142,8 @@ OK('pending lead wake is skipped when its message is recalled')
 
     const leadImage = await engine.registerUpload(Readable.from([Buffer.from('lead-image')]), { name: 'chart.jpg', mime: 'image/jpeg' })
     await engine.sendUserMessage('@deepseek 看下这张图', 'window', { attachments: [leadImage.id] })
-    assert.equal(engine.reviewPrompts.length, 2)
-    assert.match(engine.reviewPrompts[1], new RegExp(leadImage.id))
+    assert.equal(engine.reviewPrompts.length, 3)
+    assert.match(engine.reviewPrompts[2], new RegExp(leadImage.id))
     const asked = await engine.askGeminiFromLead({ question: '请描述这张图的趋势', attachmentIds: [leadImage.id] })
     assert.equal(asked.text, 'Gemini 看到了附图。')
     assert.equal(engine.geminiRequests.length, 3)
@@ -1157,26 +1178,31 @@ OK('Gemini routing, attachments, upload staging and lead consultation')
       }
     }
 
+    // Default handoff wakes ONLY the DeepSeek lead to avoid duplicate reading.
     await engine.importContext({ source: 'codex', id: 'c1', handoff: true })
     await engine.waitForGeminiIdle()
     const first = engine.state.contexts.at(-1)
-    assert.deepEqual(first.targets, ['deepseek', 'gemini'])
+    assert.deepEqual(first.targets, ['deepseek'])
     assert.equal(first.target, 'deepseek')
     assert.equal(engine.state.tasks.length, 0)
     assert.equal(engine.reviewPrompts.length, 1)
-    assert.match(engine.reviewPrompts[0], /Gemini 也在并行独立阅读/)
-    assert.equal(engine.geminiRequests.length, 1)
-    assert.match(engine.geminiRequests[0].prompt, /CODEX-TRANSCRIPT/)
-    assert.match(engine.geminiRequests[0].prompt, /只读/)
+    assert.match(engine.reviewPrompts[0], /仅唤醒了你一位领队进行统筹/)
+    assert.equal(engine.geminiRequests.length, 0)
     const firstStatus = engine.state.messages.find(message => message.kind === 'status' && message.meta?.contextId === first.id)
-    assert.match(firstStatus.text, /已通知 DeepSeek 领队/)
-    assert.match(firstStatus.text, /已请 Gemini 并行独立阅读/)
-    assert.match(firstStatus.text, /DeepSeek 领队、Gemini/)
-    const firstGemini = engine.state.messages.filter(message => message.author === 'gemini').at(-1)
-    assert.equal(firstGemini.meta.contextId, first.id)
-    assert.equal(firstGemini.meta.handoff, true)
+    assert.match(firstStatus.text, /DeepSeek 领队/)
+    assert.match(firstStatus.text, /避免多个模型同时阅读/)
 
-    await engine.importContext({ source: 'deepseek', id: 'd1', handoff: true })
+    // Default handoff for a DeepSeek history also wakes ONLY the lead (no Codex queue burn or Gemini duplication).
+    await engine.importContext({ source: 'deepseek', id: 'd0', handoff: true })
+    await engine.waitForGeminiIdle()
+    const d0 = engine.state.contexts.at(-1)
+    assert.deepEqual(d0.targets, ['deepseek'])
+    assert.equal(engine.state.tasks.length, 0)
+    assert.equal(engine.reviewPrompts.length, 2)
+    assert.equal(engine.geminiRequests.length, 0)
+
+    // Explicit targets still allow routing directly to Gemini or Codex+Gemini when requested.
+    await engine.importContext({ source: 'deepseek', id: 'd1', handoff: true, targets: ['codex', 'gemini'] })
     await engine.waitForGeminiIdle()
     const second = engine.state.contexts.at(-1)
     assert.deepEqual(second.targets, ['codex', 'gemini'])
@@ -1184,23 +1210,27 @@ OK('Gemini routing, attachments, upload staging and lead consultation')
     assert.equal(engine.state.tasks.length, 1)
     assert.equal(engine.state.tasks[0].kind, 'handoff')
     assert.equal(engine.state.tasks[0].sandboxMode, 'read-only')
-    assert.equal(engine.reviewPrompts.length, 1)
-    assert.equal(engine.geminiRequests.length, 2)
-    assert.match(engine.geminiRequests[1].prompt, /DEEPSEEK-TRANSCRIPT/)
+    assert.equal(engine.reviewPrompts.length, 2)
+    assert.equal(engine.geminiRequests.length, 1)
+    assert.match(engine.geminiRequests[0].prompt, /DEEPSEEK-TRANSCRIPT/)
+    assert.match(engine.geminiRequests[0].prompt, /只读/)
+    const firstGemini = engine.state.messages.filter(message => message.author === 'gemini').at(-1)
+    assert.equal(firstGemini.meta.contextId, second.id)
+    assert.equal(firstGemini.meta.handoff, true)
 
     await engine.importContext({ source: 'codex', id: 'c2', handoff: false })
     await engine.waitForGeminiIdle()
     const third = engine.state.contexts.at(-1)
     assert.deepEqual(third.targets, ['deepseek'])
-    assert.equal(engine.geminiRequests.length, 2)
-    assert.equal(engine.reviewPrompts.length, 1)
+    assert.equal(engine.geminiRequests.length, 1)
+    assert.equal(engine.reviewPrompts.length, 2)
     const thirdStatus = engine.state.messages.find(message => message.kind === 'status' && message.meta?.contextId === third.id)
     assert.match(thirdStatus.text, /未自动唤醒/)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 }
-OK('importing context activates both non-source AIs (DeepSeek/Codex + Gemini)')
+OK('importing context defaults to DeepSeek lead single-model triage and supports explicit targets')
 
 {
   const { engine, dir } = makeEngine()
@@ -1489,5 +1519,525 @@ OK('Codex live commentary/progress and thinking chain are streamed and attached 
   }
 }
 OK('Gemini streams thought/text deltas live and attaches its thought summary')
+
+// ---------------------------------------------------------------------------
+// Local Antigravity (`agy`) parsing, readonly sandbox args, stream-json, and dual-backend engine tests
+
+const SAMPLE_AGY_MODELS_STDOUT = `
+Fetching available models...
+gemini-4-neon-high\tGemini Neon (High)
+gemini-4-neon-xhigh\tGemini Neon (XHigh)
+gemini-4-neon-medium\tGemini Neon (Medium)
+gemini-4-neon-low\tGemini Neon (Low)
+gemini-4-carbon-medium\tGemini Carbon (Medium)
+gemini-4-carbon-high\tGemini Carbon (High)
+gemini-4-carbon-low\tGemini Carbon (Low)
+gemini-helium-high\tGemini Helium (High)
+gemini-helium-xhigh\tGemini Helium (XHigh)
+gemini-helium-medium\tGemini Helium (Medium)
+gemini-helium-low\tGemini Helium (Low)
+gemini-4-hydrogen-high\tGemini Hydrogen (High)
+gemini-4-hydrogen-xhigh\tGemini Hydrogen (XHigh)
+gemini-4-hydrogen-medium\tGemini Hydrogen (Medium)
+gemini-4-hydrogen-low\tGemini Hydrogen (Low)
+gemini-pro-orchestrator-neon\tOrchestrator (Neon)
+gemini-pro-orchestrator  Orchestrator (Carbon)
+claude-opus-5-5-low\tClaude Opus 5.5 (Low)
+claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)
+claude-opus-5-5-high\tClaude Opus 5.5 (High)
+claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)
+claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)
+claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)
+`
+
+{
+  const parsed = parseAntigravityModelsOutput(SAMPLE_AGY_MODELS_STDOUT)
+  assert.equal(parsed.length, 23)
+  assert.equal(parsed[0].id, 'agy:gemini-4-neon-high')
+  assert.equal(parsed[0].slug, 'gemini-4-neon-high')
+  assert.equal(parsed[0].name, 'Gemini Neon (High)')
+  assert.equal(parsed[0].provider, 'antigravity')
+  assert.equal(parsed[0].family, 'gemini')
+  assert.ok(parsed.some(item => item.id === 'agy:gemini-helium-high' && item.slug === 'gemini-helium-high'))
+  const claude = parsed.find(item => item.id === 'agy:claude-opus-5-5-high')
+  assert.ok(claude)
+  assert.equal(claude.family, 'claude')
+  assert.equal(claude.badge, 'Claude')
+  assert.doesNotMatch(claude.description, /Gemini 4/)
+  const orch = parsed.find(item => item.id === 'agy:gemini-pro-orchestrator')
+  assert.ok(orch)
+  assert.equal(orch.family, 'orchestrator')
+  assert.equal(orch.name, 'Orchestrator (Carbon)')
+
+  assert.equal(isAntigravityModelId('agy:gemini-4-neon-high'), true)
+  assert.equal(isAntigravityModelId('agy:claude-sonnet-5-5-medium'), true)
+  assert.equal(isAntigravityModelId('gemini-3.5-flash'), false)
+  assert.equal(isAntigravityModelId('agy:'), false)
+  assert.equal(isAntigravityModelId('agy:bad space'), false)
+  assert.equal(parseAntigravityModelId('agy:gemini-helium-medium'), 'gemini-helium-medium')
+
+  const usage = parseAntigravityUsageOutput([
+    'Gemini Models\tWeekly Limit Remaining\t99%\t2027-01-04T20:06:55Z',
+    'Gemini Models\tFive Hour Limit Remaining\t96%\t2026-12-29T01:06:55Z',
+    'Claude and GPT models\tWeekly Limit Remaining\t100%\t',
+    'Claude and GPT models\tFive Hour Limit Remaining\t100%\t',
+  ].join('\n'))
+  assert.equal(usage.items.length, 4)
+  assert.match(usage.summary, /Gemini.*99%/)
+  assert.match(usage.summary, /Claude.*100%/)
+}
+OK('Antigravity models and usage output parsing, prefixing and Claude/Orchestrator classification')
+
+{
+  const settings = buildReadonlySettings()
+  assert.ok(Array.isArray(settings.permissions?.deny))
+  for (const requiredRule of ['write_file(*)', 'write_to_file(*)', 'replace_file_content(*)', 'command(*)', 'run_command(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)']) {
+    assert.ok(READONLY_DENY_RULES.includes(requiredRule), `missing deny rule ${requiredRule}`)
+  }
+
+  const fakeHome = path.join(os.tmpdir(), 'fake-user-home-test')
+  const nonTempBase = process.platform === 'win32' ? 'D:\\wg-safe-home' : '/opt/wg-safe-home'
+  assert.equal(isSensitiveWorkspace(nonTempBase, { homedir: nonTempBase, tmpdir: os.tmpdir() }), true)
+  assert.equal(isSensitiveWorkspace(path.join(nonTempBase, '.dsh', 'codex-workgroup'), { homedir: nonTempBase, tmpdir: os.tmpdir() }), true)
+  assert.equal(isSensitiveWorkspace(path.join(nonTempBase, '.gemini', 'antigravity'), { homedir: nonTempBase, tmpdir: os.tmpdir() }), true)
+  assert.equal(isSensitiveWorkspace(path.join(nonTempBase, 'projects', 'website'), { homedir: nonTempBase, tmpdir: os.tmpdir() }), false)
+  assert.equal(isSensitiveWorkspace(fakeHome, { homedir: nonTempBase, tmpdir: os.tmpdir() }), false)
+
+  const workDir = path.join(os.tmpdir(), 'wg-safe-project')
+  const args = buildAntigravityArgs({
+    slug: 'gemini-4-neon-high',
+    settingsPath: 'C:\\temp\\wg-readonly.json',
+    workspace: workDir,
+    timeoutMs: 185_000,
+  })
+  const joined = args.join(' ')
+  assert.match(joined, /--input-format stream-json --output-format stream-json/)
+  assert.match(joined, /--model gemini-4-neon-high/)
+  assert.match(joined, /--sandbox/)
+  assert.match(joined, /--settings C:\\temp\\wg-readonly\.json/)
+  assert.match(joined, /--disable-slash-commands/)
+  assert.match(joined, /--print-timeout 185s/)
+  assert.match(joined, /--add-dir/)
+  assert.doesNotMatch(joined, /--dangerously-skip-permissions/)
+  assert.doesNotMatch(joined, /--mode(?:\s|=|$)/)
+  assert.doesNotMatch(joined, /--effort/)
+  assert.doesNotMatch(joined, /--print=/)
+
+  // Sensitive workspace must NOT be passed to --add-dir
+  const sensitiveArgs = buildAntigravityArgs({
+    slug: 'gemini-4-neon-low',
+    settingsPath: 'C:\\temp\\wg-readonly.json',
+    workspace: path.join(os.homedir(), '.dsh'),
+    timeoutMs: 60_000,
+  })
+  assert.equal(sensitiveArgs.includes('--add-dir'), false)
+
+  // Executable discovery & probe fallback when missing
+  const resolvedEnv = await resolveAntigravityExecutable('', {
+    env: { WORKGROUP_AGY_PATH: '/custom/agy-bin' },
+    existsSync: (candidate) => candidate === '/custom/agy-bin',
+  })
+  assert.equal(resolvedEnv.path, '/custom/agy-bin')
+  assert.equal(resolvedEnv.source, 'env')
+
+  const missingProbe = await probeAntigravity({
+    configuredPath: '/nonexistent/agy.exe',
+    existsSync: () => false,
+  })
+  assert.equal(missingProbe.available, false)
+  assert.equal(missingProbe.models.length, 0)
+  assert.match(missingProbe.error, /不存在/)
+}
+OK('Antigravity readonly deny rules, CLI flags, sensitive workspace guard and executable discovery')
+
+{
+  // Streaming <thinking>...</thinking> splitter across arbitrary chunk boundaries
+  const deltas = []
+  const splitter = createThinkingTextSplitter((d) => deltas.push(d))
+  for (const piece of ['<thi', 'nking>\n先核对', '文件结构与风险', '。\n</thin', 'king>\n\n正式结论：', '一切正常。']) {
+    splitter.push(piece)
+  }
+  splitter.flush()
+  const thoughtStream = deltas.filter(d => d.kind === 'thought').map(d => d.text).join('')
+  const textStream = deltas.filter(d => d.kind === 'text').map(d => d.text).join('')
+  assert.equal(thoughtStream.trim(), '先核对文件结构与风险。')
+  assert.equal(textStream.trim(), '正式结论：一切正常。')
+  assert.doesNotMatch(textStream, /thinking/i)
+
+  // Plain text without <thinking> emits zero fabricated thought
+  const plainDeltas = []
+  const plainSplitter = createThinkingTextSplitter((d) => plainDeltas.push(d))
+  plainSplitter.push('直接输出答案，没有思考标签。')
+  plainSplitter.flush()
+  assert.equal(plainDeltas.some(d => d.kind === 'thought'), false)
+  assert.equal(plainDeltas.map(d => d.text).join(''), '直接输出答案，没有思考标签。')
+  assert.deepEqual(extractThinkingBlocks('无标签回复\n'), { text: '无标签回复', thinking: '' })
+}
+OK('streaming Chinese <thinking> splitter separates thoughts cleanly and never fabricates missing thoughts')
+
+function fakeAgySpawn({ lines = [], exitCode = 0, stderr = '', hang = false, inspectSettings = null } = {}) {
+  const calls = []
+  const spawnImpl = (executable, args, options) => {
+    const settingsIdx = args.indexOf('--settings')
+    const settingsFile = settingsIdx >= 0 ? args[settingsIdx + 1] : null
+    let parsedSettings = null
+    if (settingsFile && fs.existsSync(settingsFile)) {
+      parsedSettings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'))
+      if (typeof inspectSettings === 'function') inspectSettings(parsedSettings, settingsFile)
+    }
+    const record = { executable, args, options, stdinText: '', settingsFile, parsedSettings, killed: false }
+    calls.push(record)
+    const child = new EventEmitter()
+    child.pid = undefined
+    child.stdin = new PassThrough()
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.kill = () => {
+      record.killed = true
+      child.emit('close', null, 'SIGKILL')
+    }
+    child.stdin.on('data', chunk => { record.stdinText += chunk.toString('utf8') })
+    child.stdin.on('finish', () => {
+      if (hang) return
+      setTimeout(() => {
+        if (stderr !== '') child.stderr.write(stderr)
+        for (const line of lines) {
+          const text = typeof line === 'string' ? line : JSON.stringify(line)
+          child.stdout.write(`${text}\r\n`)
+        }
+        child.stdout.end()
+        child.stderr.end()
+        setTimeout(() => child.emit('close', exitCode, null), 5)
+      }, 5)
+    })
+    return child
+  }
+  return { spawnImpl, calls }
+}
+
+{
+  // 1) Large 520k prompt over stdin + tool steps + <thinking> extraction + temp file cleanup
+  let capturedSettingsPath = null
+  const hugeContext = '长文档段落内容验证。'.repeat(55_000) // > 500k chars
+  const { spawnImpl, calls } = fakeAgySpawn({
+    inspectSettings: (_json, filePath) => { capturedSettingsPath = filePath },
+    lines: [
+      'non-json diagnostic line that must be ignored',
+      { event: 'init', init: { model: 'gemini-4-neon-high', permission_mode: 'request-review' } },
+      { event: 'step_update', step_update: { step_index: 1, step_type: 'tool', state: 'ACTIVE', tool_name: 'read_file', tool_info: { name: 'read_file', parameters: { Path: path.join(os.tmpdir(), 'README.md') } } } },
+      { event: 'step_update', step_update: { step_index: 1, step_type: 'tool', state: 'DONE', tool_name: 'read_file', tool_info: { name: 'read_file', parameters: { Path: path.join(os.tmpdir(), 'README.md') }, output: 'ok' } } },
+      { event: 'step_update', step_update: { step_index: 2, step_type: 'tool', state: 'ERROR', tool_name: 'write_file', tool_info: { name: 'write_file', error: { message: 'Permission denied. Matches user-configured deny rule.' } } } },
+      { event: 'step_update', step_update: { step_index: 3, step_type: 'agent_response', state: 'ACTIVE', text_delta: '<thinking>先分析 README 与只读拦截结果。</thinking>\n\n' } },
+      { event: 'step_update', step_update: { step_index: 3, step_type: 'agent_response', state: 'ACTIVE', text_delta: '版本核对完成，写入已被只读规则拦截。\n' } },
+      {
+        event: 'result',
+        result: {
+          status: 'SUCCESS',
+          response: '<thinking>先分析 README 与只读拦截结果。</thinking>\n\n版本核对完成，写入已被只读规则拦截。\n',
+          duration_seconds: 4.2,
+          usage: { input_tokens: 1000, output_tokens: 80, thinking_tokens: 50, total_tokens: 1080 },
+        },
+      },
+    ],
+  })
+  const liveDeltas = []
+  const res = await runAntigravity({
+    executable: '/fake/agy',
+    model: 'agy:gemini-4-neon-high',
+    system: GEMINI_ROLE_PROMPT,
+    prompt: hugeContext,
+    workspace: os.tmpdir(),
+    spawnImpl,
+    onDelta: (d) => liveDeltas.push(d),
+  })
+  assert.equal(res.provider, 'antigravity')
+  assert.equal(res.model, 'agy:gemini-4-neon-high')
+  assert.equal(res.text, '版本核对完成，写入已被只读规则拦截。')
+  assert.equal(res.thinking, '先分析 README 与只读拦截结果。')
+  assert.equal(res.durationMs, 4200)
+  assert.equal(res.usage.thoughtsTokens, 50)
+  assert.ok(res.process.some(p => /读取文件：README\.md/.test(p)))
+  assert.ok(res.process.some(p => /只读保护已拦截：write_file/.test(p)))
+  assert.ok(liveDeltas.some(d => d.kind === 'tool' && /读取文件/.test(d.text)))
+  assert.ok(liveDeltas.some(d => d.kind === 'thought' && /先分析 README/.test(d.text)))
+  // Prompt was sent via stdin, never in argv, and temp settings file was cleaned up!
+  assert.equal(calls[0].args.some(arg => arg.includes('长文档段落内容验证')), false)
+  const parsedStdin = JSON.parse(calls[0].stdinText.trim())
+  assert.equal(parsedStdin.event, 'user')
+  assert.ok(parsedStdin.message.content.length > 500_000)
+  assert.ok(capturedSettingsPath !== null && !fs.existsSync(capturedSettingsPath), 'temporary settings file must be deleted after run')
+
+  // 2) Native thinking_delta support + no <thinking> tags -> collects native thought; plain response without either -> empty thinking
+  const nativeRun = fakeAgySpawn({
+    lines: [
+      { event: 'step_update', step_update: { step_index: 1, step_type: 'agent_response', state: 'ACTIVE', thinking_delta: '原生中文思考流增量。', text_delta: '原生结果。' } },
+      { event: 'result', result: { status: 'SUCCESS', response: '原生结果。\n', duration_seconds: 1.1 } },
+    ],
+  })
+  const nativeRes = await runAntigravity({
+    executable: '/fake/agy', model: 'agy:claude-opus-5-5-medium', prompt: '测试原生思考', workspace: os.tmpdir(),
+    spawnImpl: nativeRun.spawnImpl,
+  })
+  assert.equal(nativeRes.thinking, '原生中文思考流增量。')
+  assert.equal(nativeRes.text, '原生结果。')
+
+  const noThoughtRun = fakeAgySpawn({
+    lines: [
+      { event: 'step_update', step_update: { step_index: 1, step_type: 'agent_response', state: 'ACTIVE', text_delta: '纯正文无思考。' } },
+      { event: 'result', result: { status: 'SUCCESS', response: '纯正文无思考。\n', duration_seconds: 1.0 } },
+    ],
+  })
+  const noThoughtRes = await runAntigravity({
+    executable: '/fake/agy', model: 'agy:gemini-4-neon-low', prompt: '简单问答', workspace: os.tmpdir(),
+    spawnImpl: noThoughtRun.spawnImpl,
+  })
+  assert.equal(noThoughtRes.thinking, '')
+  assert.equal(noThoughtRes.text, '纯正文无思考。')
+
+  // 3) Error classification (ERROR result, unauthenticated, abort, timeout)
+  const errRun = fakeAgySpawn({
+    lines: [{ event: 'result', result: { status: 'ERROR', error: { message: 'Not logged in. Please run agy login' } } }],
+    exitCode: 1,
+  })
+  await assert.rejects(
+    () => runAntigravity({ executable: '/fake/agy', model: 'agy:gemini-4-neon-low', prompt: 'hi', workspace: os.tmpdir(), spawnImpl: errRun.spawnImpl }),
+    (err) => err instanceof AntigravityError && err.code === 'antigravity/unauthenticated' && /尚未登录/.test(err.message),
+  )
+
+  const hangForAbort = fakeAgySpawn({ hang: true })
+  const abortCtrl = new AbortController()
+  setTimeout(() => abortCtrl.abort(), 30)
+  await assert.rejects(
+    () => runAntigravity({
+      executable: '/fake/agy', model: 'agy:gemini-4-neon-low', prompt: 'abort me',
+      workspace: os.tmpdir(), signal: abortCtrl.signal, spawnImpl: hangForAbort.spawnImpl,
+    }),
+    /已取消/,
+  )
+  assert.equal(hangForAbort.calls[0].killed, true)
+}
+OK('Antigravity stream-json runner handles large stdin, readonly tool summaries, thoughts, errors and abort')
+
+{
+  // Engine dual-backend dispatch: local agy:* works WITHOUT GEMINI_API_KEY, never silently falls back to API,
+  // streams live tools/thoughts, preserves meta.process/provider, and aborts child on message recall or dispose.
+  let storedKey = null
+  const credentials = {
+    resolve: async (ref) => ref === 'GEMINI_API_KEY' && storedKey !== null ? { value: storedKey } : undefined,
+    set: async (_ref, val) => { storedKey = val },
+    unset: async () => { storedKey = null },
+  }
+  const { engine, dir } = makeEngine({ services: { credentials } })
+  try {
+    const fakeLocalCatalog = parseAntigravityModelsOutput(SAMPLE_AGY_MODELS_STDOUT)
+    engine.antigravityProbe = async () => ({
+      available: true,
+      executable: '/fake/agy',
+      source: 'default',
+      version: '1.6.4',
+      models: fakeLocalCatalog,
+      usage: [],
+      usageSummary: 'Gemini 5h 96% / 周 99% · Claude 5h 100% / 周 100%',
+      error: null,
+    })
+
+    let apiCalled = 0
+    engine.geminiRequest = async () => {
+      apiCalled += 1
+      return { text: 'API 回复', model: 'gemini-3.5-flash', durationMs: 10, finishReason: 'STOP' }
+    }
+
+    const localCalls = []
+    engine.antigravityRequest = async (payload) => {
+      localCalls.push(payload)
+      payload.onDelta?.({ kind: 'tool', text: '读取文件：README.md' })
+      payload.onDelta?.({ kind: 'thought', text: '中文思考：核对本机只读分析结果。' })
+      payload.onDelta?.({ kind: 'text', text: '本机 Antigravity 分析完成。' })
+      return {
+        text: '本机 Antigravity 分析完成。',
+        thinking: '中文思考：核对本机只读分析结果。',
+        model: payload.model,
+        provider: 'antigravity',
+        durationMs: 350,
+        process: ['读取文件：README.md'],
+      }
+    }
+
+    const opts = await engine.modelOptions()
+    assert.equal(opts.gemini.local.available, true)
+    assert.equal(opts.gemini.local.version, '1.6.4')
+    assert.equal(opts.gemini.local.models.length, 23)
+    assert.ok(opts.gemini.models.some(m => m.id === 'agy:gemini-4-neon-high' && m.provider === 'antigravity'))
+    assert.ok(opts.gemini.models.some(m => m.id === 'agy:claude-opus-5-5-medium' && m.family === 'claude'))
+    assert.ok(opts.gemini.models.some(m => m.id === 'gemini-3.5-flash' && m.provider === 'gemini'))
+
+    // Switch to local model WITHOUT any GEMINI_API_KEY configured
+    const afterSwitch = await engine.setModel({ target: 'gemini', model: 'agy:gemini-4-neon-high' })
+    assert.equal(afterSwitch.models.gemini.model, 'agy:gemini-4-neon-high')
+    assert.equal(afterSwitch.models.gemini.provider, 'antigravity')
+    assert.equal(afterSwitch.members.gemini.configured, true)
+    assert.equal(afterSwitch.members.gemini.status, 'idle')
+    assert.equal(afterSwitch.members.gemini.provider, 'antigravity')
+
+    // Clearing Gemini API key must NOT unconfigure an active local Antigravity selection
+    await engine.clearGeminiKey()
+    assert.equal(engine.publicState().members.gemini.configured, true)
+    assert.equal(engine.publicState().members.gemini.status, 'idle')
+
+    const localOpts = await engine.modelOptions()
+    assert.equal(localOpts.gemini.warnings.length, 0, 'no missing API key warning when local model is active and ready')
+
+    // Run @gemini via local runner
+    await engine.sendUserMessage('@gemini 分析当前目录结构', 'window')
+    await engine.waitForGeminiIdle()
+    assert.equal(localCalls.length, 1)
+    assert.equal(apiCalled, 0)
+    const reply = engine.state.messages.filter(m => m.author === 'gemini').at(-1)
+    assert.equal(reply.text, '本机 Antigravity 分析完成。')
+    assert.equal(reply.meta.model, 'agy:gemini-4-neon-high')
+    assert.equal(reply.meta.modelName, 'Gemini Neon (High)')
+    assert.equal(reply.meta.provider, 'antigravity')
+    assert.equal(reply.meta.thinking, '中文思考：核对本机只读分析结果。')
+    assert.deepEqual(reply.meta.process, ['读取文件：README.md'])
+    assert.equal(engine.publicState().live.gemini.active, false)
+
+    // Lead consultation (`workgroup_ask_gemini`) also uses local runner without API key
+    await engine.setModel({ target: 'gemini', model: 'agy:claude-opus-5-5-medium' })
+    const asked = await engine.askGeminiFromLead({ question: '从架构角度复核只读方案' })
+    assert.equal(asked.text, '本机 Antigravity 分析完成。')
+    assert.equal(localCalls.length, 2)
+    assert.equal(localCalls[1].model, 'agy:claude-opus-5-5-medium')
+    assert.equal(apiCalled, 0)
+
+    // Local failure must NOT silently fall back to Gemini API!
+    await engine.setGeminiKey('valid-api-key-that-must-not-be-used-as-fallback')
+    engine.antigravityRequest = async () => {
+      throw new AntigravityError('antigravity/quota', '本机 Antigravity 当前模型额度不足')
+    }
+    await engine.sendUserMessage('@gemini 测试本机失败不静默回退', 'window')
+    await engine.waitForGeminiIdle()
+    assert.equal(apiCalled, 0, 'must never silently fall back to Gemini API on local failure')
+    const errMsg = engine.state.messages.at(-1)
+    assert.equal(errMsg.kind, 'error')
+    assert.match(errMsg.text, /额度不足/)
+
+    // Switching back to API model uses API path again
+    await engine.setModel({ target: 'gemini', model: 'gemini-3.5-flash' })
+    await engine.sendUserMessage('@gemini 切回 API 测试', 'window')
+    await engine.waitForGeminiIdle()
+    assert.equal(apiCalled, 1)
+
+    // Reject unknown prefixes and unknown local models
+    await assert.rejects(() => engine.setModel({ target: 'gemini', model: 'other:model' }), /未识别/)
+    await assert.rejects(() => engine.setModel({ target: 'gemini', model: 'agy:nonexistent-model' }), /不可用/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('Engine dual-backend dispatch: agy:* runs without API key, streams tools/thoughts, and never silently falls back')
+
+{
+  // Recall and cancelGemini immediately abort an in-flight local Antigravity run;
+  // Lead duplicate Codex task dispatch is deduplicated; i18n zh/en dictionary keys match 100%.
+  const { engine, dir } = makeEngine()
+  try {
+    let abortedSignal = false
+    let releaseRun
+    const hold = new Promise((resolve) => { releaseRun = resolve })
+    engine.antigravityProbe = async () => ({
+      available: true, executable: '/fake/agy', source: 'default', version: '1.6.4',
+      models: [classifyAntigravityModel('gemini-4-neon-high', 'Gemini Neon (High)')],
+      usage: [], usageSummary: '', error: null,
+    })
+    engine.antigravityRequest = async ({ signal, onDelta }) => {
+      onDelta?.({ kind: 'tool', text: '读取文件：index.js' })
+      signal?.addEventListener('abort', () => {
+        abortedSignal = true
+        releaseRun()
+      }, { once: true })
+      await hold
+      return { text: '不应写入', thinking: '', model: 'agy:gemini-4-neon-high' }
+    }
+    await engine.setModel({ target: 'gemini', model: 'agy:gemini-4-neon-high' })
+    await engine.sendUserMessage('@gemini 长耗时任务随后撤回', 'window')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(engine.publicState().live.gemini.active, true)
+    assert.deepEqual(engine.publicState().live.gemini.tools, ['读取文件：index.js'])
+    const sentUser = engine.state.messages.filter(m => m.author === 'user').at(-1)
+    engine.recallMessage(sentUser.id)
+    await engine.waitForGeminiIdle()
+    assert.equal(abortedSignal, true, 'recalling @gemini message must abort in-flight signal immediately')
+    assert.equal(engine.state.messages.some(m => m.author === 'gemini'), false)
+
+    // Duplicate active Codex task deduplication from lead
+    engine.workerTurnContext = { kind: 'user' }
+    const firstDispatch = engine.dispatchFromLead({ task: '重构首页导航组件并跑单测', title: '重构导航' })
+    assert.match(firstDispatch, /已交给 Codex/)
+    assert.match(firstDispatch, /请勿再把同一任务交给 Gemini/)
+    assert.equal(engine.state.tasks.length, 1)
+    const dupDispatch = engine.dispatchFromLead({ task: '重构首页导航组件并跑单测', title: '重构导航' })
+    assert.match(dupDispatch, /已在 Codex 队列或运行中，无需重复派单/)
+    assert.equal(engine.state.tasks.length, 1, 'duplicate active task must not be enqueued twice')
+
+    // Chinese thinking-chain directives present in all three participant prompts
+    assert.match(LEAD_ROLE_PROMPT, /中文思维链/)
+    assert.match(LEAD_ROLE_PROMPT, /避免重复干活|严禁两个模型同时干同一件任务/)
+    assert.match(GEMINI_ROLE_PROMPT, /中文思维链/)
+    const codexPromptText = buildCodexPrompt({ task: { id: 'task-1', kind: 'task', body: '测试' }, workspace: 'C:\\work', contexts: [] })
+    assert.match(codexPromptText, /中文思维链/)
+    const agyStdin = JSON.parse(buildAntigravityPromptPayload({ system: GEMINI_ROLE_PROMPT, prompt: '分析代码' }))
+    assert.match(agyStdin.message.content, /<thinking>/)
+    assert.match(agyStdin.message.content, /简体中文/)
+
+    // Client zh/en i18n key parity check
+    const clientSource = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+    const zhBlock = /const zh = \{([\s\S]*?)\n    \}\n    const en = \{/.exec(clientSource)
+    const enBlock = /const en = \{([\s\S]*?)\n    \}\n\n    const STATUS_KEYS/.exec(clientSource)
+    assert.ok(zhBlock && enBlock, 'could not locate zh/en blocks in client.js')
+    const extractKeys = (block) => Array.from(block.matchAll(/^\s*'([^']+)':/gm), m => m[1])
+    const zhKeys = extractKeys(zhBlock[1])
+    const enKeys = extractKeys(enBlock[1])
+    assert.ok(zhKeys.length >= 265, `expected >= 265 i18n keys, got ${zhKeys.length}`)
+    assert.deepEqual(zhKeys, enKeys, 'client.js zh and en i18n keys must match in exact order and count')
+
+    // Existing v0.5.0 persisted state auto-upgrades once to agy:gemini-4-neon-high on reload,
+    // while subsequent manual switch back to gemini-3.5-flash is permanently respected.
+    const upgradeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wg-upgrade-state-'))
+    try {
+      fs.writeFileSync(path.join(upgradeDir, 'state.json'), JSON.stringify({
+        version: 5,
+        room: { id: 'main', name: 'Codex 工作组', workspace: os.tmpdir() },
+        settings: { geminiModel: 'gemini-3.5-flash' },
+        messages: [], tasks: [], contexts: [], sessions: [],
+      }), 'utf8')
+      const upCtx = {
+        agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'test-model' }) },
+        agents: { get: () => undefined, list: () => [] },
+        get: () => undefined,
+        on: () => () => {},
+      }
+      const upEngine = new WorkgroupEngine(upCtx, { workspace: os.tmpdir(), stateDir: upgradeDir })
+      upEngine.antigravityProbe = async () => ({
+        available: true, executable: '/fake/agy', source: 'default', version: '1.6.4',
+        models: parseAntigravityModelsOutput(SAMPLE_AGY_MODELS_STDOUT),
+        usage: [], usageSummary: '', error: null,
+      })
+      await upEngine.refreshGeminiAvailability()
+      assert.equal(upEngine.geminiModel(), 'agy:gemini-4-neon-high')
+      assert.equal(upEngine.state.settings.antigravityMigrated, true)
+      await upEngine.setModel({ target: 'gemini', model: 'gemini-3.5-flash' })
+      assert.equal(upEngine.geminiModel(), 'gemini-3.5-flash')
+      await upEngine.refreshGeminiAvailability()
+      assert.equal(upEngine.geminiModel(), 'gemini-3.5-flash', 'manual switch back to API model must never be overwritten')
+      await upEngine.dispose()
+    } finally {
+      fs.rmSync(upgradeDir, { recursive: true, force: true })
+    }
+  } finally {
+    await engine.dispose()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('in-flight Gemini abort on recall, duplicate Codex dispatch guard, Chinese CoT prompts and client i18n parity')
 
 console.log('all workgroup tests passed')

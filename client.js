@@ -75,13 +75,13 @@ window.__ModuleLoader__.load({
       'sandbox.danger-full-access': '完全访问（谨慎）',
       'settings.busy': '正在保存…',
       'import.title': '导入历史对话',
-      'import.summary': '把一段原有 Codex 或 DeepSeek 对话完整导入工作区，让其余 AI（含 Gemini）先阅读并准备接手下一步。',
+      'import.summary': '把一段原有 Codex 或 DeepSeek 对话完整导入工作区，默认由 DeepSeek 领队只读阅读并判断下一步适合交接给哪个模型（避免多模型同时阅读浪费时间）。',
       'import.open': '选择对话',
       'import.collapse': '收起',
       'import.tab.codex': 'Codex 对话',
       'import.tab.deepseek': 'DeepSeek 对话',
-      'import.hint.codex': '选中 Codex 对话 → 导出到工作区，交给 DeepSeek 领队和 Gemini 先阅读并准备接手（只列出本机仍有原始记录的对话）。',
-      'import.hint.deepseek': '选中 DeepSeek 对话 → 导出到工作区，交给 Codex 和 Gemini 先阅读并准备接手（只列出 DSH 侧边栏可见的用户会话）。',
+      'import.hint.codex': '选中 Codex 对话 → 导出到工作区，默认由 DeepSeek 领队统一阅读并判断下一步交接对象（只列出本机仍有原始记录的对话）。',
+      'import.hint.deepseek': '选中 DeepSeek 对话 → 导出到工作区，默认由 DeepSeek 领队统一阅读并判断下一步交接对象（只列出 DSH 侧边栏可见的用户会话）。',
       'import.search': '搜索标题或目录',
       'import.refresh': '刷新',
       'import.loading': '正在读取对话列表…',
@@ -91,7 +91,11 @@ window.__ModuleLoader__.load({
       'import.action': '导入',
       'import.importing': '导入中…',
       'import.handoff': '导入后立即让 {target} 阅读并准备接手',
-      'import.handoffHint': '只读准备：读完给出进展摘要和下一步建议，不会改动文件；等你确认后再执行。关闭则只写入工作区。',
+      'import.handoffHint': '只读准备：读完给出进展摘要和下一步模型交接建议，不会改动文件；等你确认后再执行。关闭则只写入工作区。',
+      'import.targetLabel': '交接阅读方',
+      'import.targetOption.lead': 'DeepSeek 领队统筹判断（推荐，免重复阅读）',
+      'import.targetOption.codex': '仅交给 Codex（只读准备）',
+      'import.targetOption.gemini': '仅交给 Gemini / 本机模型（只读分析）',
       'import.privacy': '会写入 .workgroup/contexts：阅读版、完整原始记录、工具记录和图片；可能含敏感信息，请勿提交到公开仓库。',
       'import.noteHandoff': '已导入「{title}」，交给 {target} 先阅读并整理下一步。',
       'import.noteOnly': '已导入「{title}」；未自动唤醒，下一次任务时 AI 可读取。',
@@ -118,6 +122,11 @@ window.__ModuleLoader__.load({
       'models.leadTag': 'DSH 模型',
       'models.codexTag': 'Codex 模型',
       'models.geminiTag': 'Gemini API',
+      'models.geminiLocalTag': '本机 · Antigravity',
+      'models.geminiClaudeTag': '本机 · Claude',
+      'models.geminiOrchestratorTag': '本机 · Orchestrator',
+      'models.geminiGroupLocal': '本机 · Antigravity (Google AI Pro)',
+      'models.geminiGroupApi': 'Gemini API (Google AI Studio)',
       'models.model': '模型',
       'models.effort': '思考强度',
       'models.noEffort': '该模型不提供思考强度',
@@ -125,7 +134,14 @@ window.__ModuleLoader__.load({
       'models.codexBusy': 'Codex 正在工作，任务结束后才能切换',
       'models.leadHint': '领队切换从下一轮对话生效；未手动切换时跟随 DSH 默认模型。',
       'models.codexHint': 'Codex 切换从下一个任务生效；未手动切换时跟随 Codex 配置。',
-      'models.geminiHint': 'Gemini 直连 Google AI Studio；切换从下一条消息生效；需要先配置 API Key。',
+      'models.geminiHint': 'Gemini API 直连 Google AI Studio；切换从下一条消息生效；需要先配置 API Key。',
+      'models.geminiLocalHint': '使用本机 Antigravity 登录与 Google AI Pro 额度（严格只读沙箱，无需 API Key）；切换从下一条消息生效。',
+      'models.geminiLocalReady': '本机已就绪',
+      'models.geminiLocalUnavailable': '本机不可用',
+      'models.geminiLocalQuota': '本机额度：{summary}',
+      'models.geminiLocalCli': 'Antigravity CLI v{version} · 只读沙箱',
+      'models.geminiKeyToggleShow': '管理 Gemini API 密钥（本机模式无需配置）',
+      'models.geminiKeyToggleHide': '收起 API 密钥设置',
       'models.geminiBusy': 'Gemini 正在处理消息，结束后才能切换',
       'models.geminiNoModels': '暂无可用 Gemini 模型',
       'models.geminiKey': 'Gemini API Key',
@@ -160,8 +176,8 @@ window.__ModuleLoader__.load({
       'effort.persistent': '持续思考',
       'effort.default': '默认',
       'help.title': '群聊提示',
-      'help.body': '直接说需求，领队会先判断：小任务自己做，大任务交给 Codex；@gemini 会直接调用 Gemini，适合问答、总结和看图/看视频/读文件。用 @codex、@deepseek 或 @gemini 可以直接点名。',
-      'help.tip': '例如：“@codex 修复测试失败”“@gemini 看看这张截图有什么问题”或“把最近的改动总结一下”。也可以把图片、视频或文件拖进输入框。',
+      'help.body': '直接发需求或拖入图片/文件，DeepSeek 领队会统一判断并只交接给最合适的一个模型（避免两个模型同时干同一件任务浪费时间）；用 @codex 或 @gemini 可直接点名。',
+      'help.tip': '例如：“按这张截图修改首页布局”（领队判断交接）、“@codex 修复测试失败”或“@gemini 深度复核这份方案”。',
       'composer.placeholder': '发消息给工作组…  输入 @Codex / @DeepSeek / @Gemini 点名',
       'composer.send': '发送',
       'composer.sending': '发送中…',
@@ -212,6 +228,7 @@ window.__ModuleLoader__.load({
       'live.waiting': '等待输出…',
       'live.collapse': '收起',
       'live.expand': '展开',
+      'live.stop': '停止',
       'live.status.codex': '执行中',
       'live.status.thinking': '思考中',
       'live.status.tool': '调用工具',
@@ -220,6 +237,7 @@ window.__ModuleLoader__.load({
       'process.show': '查看过程',
       'process.hide': '收起过程',
       'message.duration': '用时 {s} 秒',
+      'message.localBadge': '本机',
       'message.reviewBadge': '审查 #{n}',
       'message.roundBadge': '第 {n} 轮修复',
       'message.recall': '撤回',
@@ -248,7 +266,7 @@ window.__ModuleLoader__.load({
       'rail.toggle': '任务与设置',
       'rail.close': '关闭任务与设置',
       'empty.title': '开始协作',
-      'empty.body': '复杂任务交给 Codex，DeepSeek 领队负责拆解、核对和自动审查，Gemini 负责直连问答与多模态分析。小任务我先接住，省下 Codex 的限时额度。',
+      'empty.body': '直接发送需求或拖入附件，由 DeepSeek 领队统一判断并交接给单一最合适的模型：小任务领队直出，复杂工程派给 Codex 并自动审查，多模态/长文档/第二意见交接给本机 Antigravity（Gemini 4 / Claude 5.5）或 Gemini API。',
       'empty.exampleHint': '点一个示例填进输入框',
       'empty.example1': '帮我通读这个项目，列出最值得先做的 3 项修改',
       'empty.example2': '@codex 修复当前项目里失败的测试，并汇报验证结果',
@@ -328,13 +346,13 @@ window.__ModuleLoader__.load({
       'sandbox.danger-full-access': 'Full access (risky)',
       'settings.busy': 'Saving…',
       'import.title': 'Import a conversation',
-      'import.summary': 'Import an existing Codex or DeepSeek conversation into the workspace so the other AIs (including Gemini) can read it and prepare for the next step.',
+      'import.summary': 'Import an existing Codex or DeepSeek conversation into the workspace; by default the DeepSeek lead reads it once and recommends which single model should take over next.',
       'import.open': 'Choose conversation',
       'import.collapse': 'Collapse',
       'import.tab.codex': 'Codex chats',
       'import.tab.deepseek': 'DeepSeek chats',
-      'import.hint.codex': 'Selected Codex chat → exported to the workspace for the DeepSeek lead and Gemini to read and prepare a handoff (only chats whose raw records still exist locally are listed).',
-      'import.hint.deepseek': 'Selected DeepSeek chat → exported to the workspace for Codex and Gemini to read and prepare a handoff (only user sessions visible in the DSH sidebar are listed).',
+      'import.hint.codex': 'Selected Codex chat → exported to the workspace for the DeepSeek lead to read and triage next steps (only chats whose raw records still exist locally are listed).',
+      'import.hint.deepseek': 'Selected DeepSeek chat → exported to the workspace for the DeepSeek lead to read and triage next steps (only user sessions visible in the DSH sidebar are listed).',
       'import.search': 'Search title or folder',
       'import.refresh': 'Refresh',
       'import.loading': 'Loading conversations…',
@@ -344,7 +362,11 @@ window.__ModuleLoader__.load({
       'import.action': 'Import',
       'import.importing': 'Importing…',
       'import.handoff': 'Let {target} read it and prepare a handoff immediately',
-      'import.handoffHint': 'Read-only: it reports progress and suggested next steps without changing files, then waits for your go-ahead. When off, the context is only written to the workspace.',
+      'import.handoffHint': 'Read-only: reports progress and recommends which single model should take the next step without changing files. When off, the context is only written to the workspace.',
+      'import.targetLabel': 'Handoff reader',
+      'import.targetOption.lead': 'DeepSeek lead triages & recommends (recommended)',
+      'import.targetOption.codex': 'Codex only (read-only prep)',
+      'import.targetOption.gemini': 'Gemini / local model only (read-only analysis)',
       'import.privacy': 'Writes to .workgroup/contexts: readable transcript, complete raw archive, tool records, and images. This can contain sensitive data; do not commit it to a public repository.',
       'import.noteHandoff': 'Imported “{title}”; {target} will read it and prepare the handoff.',
       'import.noteOnly': 'Imported “{title}”. No AI was woken; the next task can read it.',
@@ -371,6 +393,11 @@ window.__ModuleLoader__.load({
       'models.leadTag': 'DSH model',
       'models.codexTag': 'Codex model',
       'models.geminiTag': 'Gemini API',
+      'models.geminiLocalTag': 'Local · Antigravity',
+      'models.geminiClaudeTag': 'Local · Claude',
+      'models.geminiOrchestratorTag': 'Local · Orchestrator',
+      'models.geminiGroupLocal': 'Local · Antigravity (Google AI Pro)',
+      'models.geminiGroupApi': 'Gemini API (Google AI Studio)',
       'models.model': 'Model',
       'models.effort': 'Reasoning effort',
       'models.noEffort': 'This model exposes no reasoning effort',
@@ -378,7 +405,14 @@ window.__ModuleLoader__.load({
       'models.codexBusy': 'Codex is working; switch after the current task ends',
       'models.leadHint': 'A lead switch applies from the next turn; without a manual choice the DSH default applies.',
       'models.codexHint': 'A Codex switch applies from the next task; without a manual choice the Codex config applies.',
-      'models.geminiHint': 'Gemini calls Google AI Studio directly; a switch applies from the next message and requires an API key.',
+      'models.geminiHint': 'Gemini API calls Google AI Studio directly; applies from the next message and requires an API key.',
+      'models.geminiLocalHint': 'Uses your local Antigravity login and Google AI Pro quota (strictly read-only sandbox, no API key needed); applies from the next message.',
+      'models.geminiLocalReady': 'Local ready',
+      'models.geminiLocalUnavailable': 'Local unavailable',
+      'models.geminiLocalQuota': 'Local quota: {summary}',
+      'models.geminiLocalCli': 'Antigravity CLI v{version} · Read-only sandbox',
+      'models.geminiKeyToggleShow': 'Manage Gemini API key (not needed for local models)',
+      'models.geminiKeyToggleHide': 'Hide API key settings',
       'models.geminiBusy': 'Gemini is working; switch again when it is idle',
       'models.geminiNoModels': 'No Gemini models available',
       'models.geminiKey': 'Gemini API key',
@@ -413,8 +447,8 @@ window.__ModuleLoader__.load({
       'effort.persistent': 'Persistent',
       'effort.default': 'Default',
       'help.title': 'Group chat tips',
-      'help.body': 'State the need directly; the lead decides. Small tasks stay with the lead, larger ones go to Codex, and @gemini calls Gemini directly for Q&A, summaries, and images/videos/files. Mention @codex, @deepseek, or @gemini to address one.',
-      'help.tip': 'Examples: “@codex fix the failing tests”, “@gemini review this screenshot for issues”, or “summarize the latest changes”. You can also drag images, videos, or files into the composer.',
+      'help.body': 'State your need or drop images/files directly; the DeepSeek lead triages and hands work to the single best-suited model so two models never duplicate the same task. Mention @codex or @gemini to address one directly.',
+      'help.tip': 'Examples: “update the navbar based on this screenshot” (lead triages), “@codex fix the failing tests”, or “@gemini review this architecture”.',
       'composer.placeholder': 'Message the workgroup…  type @Codex / @DeepSeek / @Gemini to address one',
       'composer.send': 'Send',
       'composer.sending': 'Sending…',
@@ -465,6 +499,7 @@ window.__ModuleLoader__.load({
       'live.waiting': 'Waiting for output…',
       'live.collapse': 'Collapse',
       'live.expand': 'Expand',
+      'live.stop': 'Stop',
       'live.status.codex': 'Running',
       'live.status.thinking': 'Thinking',
       'live.status.tool': 'Running tools',
@@ -473,6 +508,7 @@ window.__ModuleLoader__.load({
       'process.show': 'View process',
       'process.hide': 'Hide process',
       'message.duration': '{s}s',
+      'message.localBadge': 'Local',
       'message.reviewBadge': 'Review #{n}',
       'message.roundBadge': 'Fix round {n}',
       'message.recall': 'Recall',
@@ -501,7 +537,7 @@ window.__ModuleLoader__.load({
       'rail.toggle': 'Tasks & settings',
       'rail.close': 'Close tasks and settings',
       'empty.title': 'Start collaborating',
-      'empty.body': 'Codex takes complex work; the DeepSeek lead breaks it down, checks it automatically, and reports back; Gemini handles direct Q&A and multimodal analysis. Simple tasks stay with the lead to save the limited Codex quota.',
+      'empty.body': 'Send your request or drop files directly. The DeepSeek lead triages work to the single best model: quick tasks stay with the lead, complex coding goes to Codex with auto-review, and multimodal/long-context/second-opinion tasks go to local Antigravity (Gemini 4 / Claude 5.5) or Gemini API.',
       'empty.exampleHint': 'Click an example to fill the composer',
       'empty.example1': 'Read this project and list the 3 changes most worth doing first',
       'empty.example2': '@codex fix the failing tests in this project and report verification results',
@@ -1183,7 +1219,7 @@ window.__ModuleLoader__.load({
         }, h('div', { className: 'wg-thinking-text' }, text)))
     }
 
-    function LivePanel({ live, t, openMap, onToggle }) {
+    function LivePanel({ live, t, openMap, onToggle, onStopGemini }) {
       if (live === null || live === undefined || typeof live !== 'object') return null
       const order = ['deepseek', 'codex', 'gemini']
       const activeAgents = order.filter(agent => live[agent] && typeof live[agent] === 'object' && live[agent].active === true)
@@ -1252,6 +1288,10 @@ window.__ModuleLoader__.load({
                   h('span', null, statusText)),
                 agent === 'codex' && taskId !== '' && h('span', { className: 'wg-tag' }, `#${taskId.replace(/^task-/, '')}`)),
               subItems.length > 0 && h('div', { className: 'wg-live-sub' }, subItems)),
+            agent === 'gemini' && typeof onStopGemini === 'function' && h('button', {
+              type: 'button', className: 'wg-live-stop',
+              onClick: () => onStopGemini(),
+            }, t('live.stop')),
             h('button', {
               type: 'button', className: 'wg-live-toggle',
               'aria-expanded': open, 'aria-controls': bodyId,
@@ -1303,7 +1343,16 @@ window.__ModuleLoader__.load({
       const isUser = message.author === 'user'
       const isCodex = message.author === 'codex'
       const isGemini = message.author === 'gemini'
-      const hasDuration = isCodex && message.meta && Number.isFinite(message.meta.durationMs)
+      const hasDuration = (isCodex || isGemini) && message.meta && Number.isFinite(message.meta.durationMs)
+      const geminiModelBadge = isGemini && message.meta
+        ? (typeof message.meta.modelName === 'string' && message.meta.modelName.trim() !== ''
+          ? message.meta.modelName.trim()
+          : (typeof message.meta.model === 'string' && message.meta.model.trim() !== ''
+            ? message.meta.model.trim().replace(/^agy:/, '')
+            : null))
+        : null
+      const geminiIsLocal = isGemini && message.meta
+        && (message.meta.provider === 'antigravity' || (typeof message.meta.model === 'string' && message.meta.model.startsWith('agy:')))
       const reviewTask = message.author === 'deepseek' && message.meta?.reviewTaskId
         ? String(message.meta.reviewTaskId).replace(/^task-/, '')
         : null
@@ -1314,6 +1363,8 @@ window.__ModuleLoader__.load({
           h('div', { className: 'wg-message-head' },
             h('span', { className: 'wg-message-author' }, authorLabel),
             message.author === 'deepseek' && h('span', { className: 'wg-role-badge' }, t('role.lead')),
+            geminiModelBadge !== null && h('span', { className: 'wg-tag' },
+              `${geminiIsLocal ? `${t('message.localBadge')} · ` : ''}${geminiModelBadge}`),
             reviewTask !== null && h('span', { className: 'wg-tag' }, t('message.reviewBadge', { n: reviewTask })),
             fixRound !== null && h('span', { className: 'wg-tag' }, t('message.roundBadge', { n: fixRound })),
             hasDuration && h('span', { className: 'wg-message-meta' },
@@ -1836,6 +1887,13 @@ window.__ModuleLoader__.load({
         .wg-connect-note { padding-left:16px; padding-right:16px; }
       }
       @media (max-width: 520px) { .wg-member { padding-right:8px; } .wg-member-extra { display:none; } .wg-message-main { max-width:calc(100% - 36px); } .wg-pending-name { max-width:120px; } .wg-live-body { padding-left:9px; } .wg-title { font-size:15px; } }
+      .wg-live-stop { flex:none; height:22px; padding:0 8px; border:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 38%, var(--dsw-alias-border-l2)); border-radius:6px; background:transparent; color:var(--dsw-alias-state-error-primary); font:inherit; font-size:10.5px; cursor:pointer; }
+      .wg-live-stop:hover { background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent); }
+      .wg-local-status-box { margin-top:7px; padding:6px 8px; border:1px solid var(--dsw-alias-border-l1); border-radius:7px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-secondary); font-size:10.5px; line-height:1.45; }
+      .wg-local-quota { margin-top:2px; color:var(--dsw-alias-label-primary); font-weight:500; }
+      .wg-key-toggle { margin-top:7px; padding:0; border:0; background:transparent; color:var(--dsw-alias-brand-primary); font:inherit; font-size:10.5px; cursor:pointer; text-align:left; }
+      .wg-key-toggle:hover { text-decoration:underline; }
+      .wg-import-target-row { margin-top:7px; display:flex; flex-direction:column; gap:3px; }
       @media (prefers-reduced-motion: reduce) { .wg-root * { animation-duration:.01ms !important; transition-duration:.01ms !important; } }
     `
 
@@ -1902,14 +1960,15 @@ window.__ModuleLoader__.load({
       const [keyInput, setKeyInput] = useState('')
       const [keyBusy, setKeyBusy] = useState(null)
       const [keyError, setKeyError] = useState(null)
+      const [showKeyInLocal, setShowKeyInLocal] = useState(false)
 
-      const loadOptions = async () => {
+      const loadOptions = async (refresh = false) => {
         setLoading(true)
         setLoadError(null)
         setActionError(null)
         let result
         try {
-          result = await bridge.rpc('modelOptions', {})
+          result = await bridge.rpc('modelOptions', refresh ? { refresh: true } : {})
         } catch (rpcError) {
           result = { ok: false, error: { message: rpcError instanceof Error ? rpcError.message : String(rpcError) } }
         }
@@ -1919,7 +1978,7 @@ window.__ModuleLoader__.load({
       }
 
       useEffect(() => {
-        void loadOptions()
+        void loadOptions(false)
       }, [bridge])
 
       const member = state ? state.members : null
@@ -2007,16 +2066,44 @@ window.__ModuleLoader__.load({
       const leadGroups = groupModelsByProvider(leadList)
       const geminiList = [...geminiModels]
       if (geminiCurrentModel !== '' && !geminiList.some(item => item.id === geminiCurrentModel)) {
-        geminiList.unshift({ id: geminiCurrentModel, name: geminiCurrentModel, synthetic: true })
+        const isSyntheticLocal = geminiCurrentModel.startsWith('agy:')
+        geminiList.unshift({
+          id: geminiCurrentModel,
+          name: geminiCurrentModel.replace(/^agy:/, ''),
+          provider: isSyntheticLocal ? 'antigravity' : 'gemini',
+          synthetic: true,
+        })
       }
       const geminiModelInfo = geminiList.find(item => item.id === geminiCurrentModel) ?? null
       const geminiSelectValue = geminiModelInfo !== null
         ? geminiCurrentModel
         : (geminiList.length > 0 ? geminiList[0].id : '')
+      const geminiIsLocal = geminiSelectValue.startsWith('agy:')
+        || (geminiModelInfo !== null && geminiModelInfo.provider === 'antigravity')
+      const geminiApiConfigured = Boolean(
+        (geminiOptions && geminiOptions.apiConfigured === true)
+        || (geminiMember && geminiMember.apiConfigured === true)
+        || (!geminiIsLocal && geminiConfigured),
+      )
+      const geminiLocalInfo = geminiOptions && geminiOptions.local && typeof geminiOptions.local === 'object'
+        ? geminiOptions.local
+        : null
+      const geminiLocalVersion = (geminiLocalInfo && geminiLocalInfo.version) || (geminiMember && geminiMember.localVersion) || ''
+      const geminiLocalUsage = (geminiLocalInfo && geminiLocalInfo.usageSummary) || (geminiMember && geminiMember.localUsageSummary) || ''
       const geminiDisplayName = geminiModelInfo !== null && typeof geminiModelInfo.name === 'string' && geminiModelInfo.name !== ''
         ? geminiModelInfo.name
         : (geminiCurrentModel || '—')
-      const geminiKeySuffix = geminiMember !== null && !geminiConfigured ? t('models.geminiKeyMissing') : ''
+      const geminiFamily = (geminiModelInfo && geminiModelInfo.family) || (geminiMember && geminiMember.family) || 'gemini'
+      const geminiOwnerTag = geminiIsLocal
+        ? (geminiFamily === 'claude'
+          ? t('models.geminiClaudeTag')
+          : (geminiFamily === 'orchestrator' ? t('models.geminiOrchestratorTag') : t('models.geminiLocalTag')))
+        : t('models.geminiTag')
+      const geminiKeySuffix = geminiMember !== null && !geminiConfigured
+        ? (geminiIsLocal ? t('models.geminiLocalUnavailable') : t('models.geminiKeyMissing'))
+        : (geminiIsLocal ? t('models.geminiLocalReady') : '')
+      const localGeminiModels = geminiList.filter(item => item.provider === 'antigravity' || String(item.id).startsWith('agy:'))
+      const apiGeminiModels = geminiList.filter(item => !(item.provider === 'antigravity' || String(item.id).startsWith('agy:')))
 
       const switchModel = async (target, payload) => {
         if (switching !== null) return
@@ -2124,9 +2211,9 @@ window.__ModuleLoader__.load({
         h('div', { className: 'wg-gemini-key-head' },
           h('span', { className: 'wg-model-field-label' }, t('models.geminiKey')),
           h('span', {
-            className: `wg-key-status${geminiConfigured ? ' wg-key-status-on' : ''}`,
+            className: `wg-key-status${geminiApiConfigured ? ' wg-key-status-on' : ''}`,
             role: 'status', 'aria-live': 'polite',
-          }, geminiConfigured ? t('models.geminiKeyConfigured') : t('models.geminiKeyUnconfigured'))),
+          }, geminiApiConfigured ? t('models.geminiKeyConfigured') : t('models.geminiKeyUnconfigured'))),
         h('form', { className: 'wg-key-form', onSubmit: saveGeminiKey, autoComplete: 'off' },
           h('input', {
             className: 'wg-key-input',
@@ -2147,7 +2234,7 @@ window.__ModuleLoader__.load({
               className: 'wg-model-preset',
               disabled: keyBusy !== null || geminiBusy || keyInput.trim() === '',
             }, keyBusy === 'save' ? t('models.geminiKeySaving') : t('models.geminiKeySave')),
-            geminiConfigured && h('button', {
+            geminiApiConfigured && h('button', {
               type: 'button',
               className: 'wg-change',
               disabled: keyBusy !== null || geminiBusy,
@@ -2156,10 +2243,16 @@ window.__ModuleLoader__.load({
         keyError !== null && h('div', { className: 'wg-model-error wg-key-error', role: 'alert' }, keyError),
         h('div', { className: 'wg-model-hint', id: 'wg-gemini-key-hint' }, t('models.geminiKeyHint')))
 
+      const formatGeminiOptionLabel = (item) => {
+        const base = item.name || item.id
+        if (item.family === 'claude' && !/claude/i.test(base)) return `${base} [Claude]`
+        return base
+      }
+
       const geminiGroup = h('div', { className: 'wg-model-group' },
         h('div', { className: 'wg-model-owner-row' },
           h('span', { className: 'wg-model-owner' }, t('models.gemini')),
-          h('span', { className: 'wg-model-badge' }, t('models.geminiTag'))),
+          h('span', { className: 'wg-model-badge' }, geminiOwnerTag)),
         h('label', { className: 'wg-model-field' },
           h('span', { className: 'wg-model-field-label' }, t('models.model')),
           h('select', {
@@ -2170,9 +2263,25 @@ window.__ModuleLoader__.load({
             onChange: onGeminiModel,
           }, geminiList.length === 0
             ? h('option', { value: '' }, t('models.geminiNoModels'))
-            : geminiList.map(item => h('option', { key: item.id, value: item.id }, item.name || item.id)))),
-        geminiKeyPanel,
-        h('div', { className: 'wg-model-hint' }, geminiBusy ? t('models.geminiBusy') : t('models.geminiHint')))
+            : [
+              localGeminiModels.length > 0 && h('optgroup', { key: 'local', label: t('models.geminiGroupLocal') },
+                localGeminiModels.map(item => h('option', { key: item.id, value: item.id }, formatGeminiOptionLabel(item)))),
+              apiGeminiModels.length > 0 && h('optgroup', { key: 'api', label: t('models.geminiGroupApi') },
+                apiGeminiModels.map(item => h('option', { key: item.id, value: item.id }, formatGeminiOptionLabel(item)))),
+            ].filter(Boolean))),
+        geminiIsLocal && (geminiLocalVersion !== '' || geminiLocalUsage !== '') && h('div', { className: 'wg-local-status-box' },
+          geminiLocalVersion !== '' && h('div', null, t('models.geminiLocalCli', { version: geminiLocalVersion })),
+          geminiLocalUsage !== '' && h('div', { className: 'wg-local-quota' }, t('models.geminiLocalQuota', { summary: geminiLocalUsage }))),
+        geminiIsLocal
+          ? h(React.Fragment, null,
+            h('button', {
+              type: 'button', className: 'wg-key-toggle',
+              onClick: () => setShowKeyInLocal(v => !v),
+            }, showKeyInLocal ? t('models.geminiKeyToggleHide') : t('models.geminiKeyToggleShow')),
+            showKeyInLocal && geminiKeyPanel)
+          : geminiKeyPanel,
+        h('div', { className: 'wg-model-hint' },
+          geminiBusy ? t('models.geminiBusy') : (geminiIsLocal ? t('models.geminiLocalHint') : t('models.geminiHint'))))
 
       return h('section', { className: 'wg-card', 'aria-labelledby': 'wg-models-title' },
         h('div', { className: 'wg-card-head' },
@@ -2253,7 +2362,7 @@ window.__ModuleLoader__.load({
             geminiGroup,
             warnings.length > 0 && h('div', { className: 'wg-model-warning' }, t('models.warning', { message: warnings.join(t('models.warningJoin')) })),
             h('div', { className: 'wg-model-footer' },
-              h('button', { type: 'button', className: 'wg-text-button', disabled: loading || switching !== null, onClick: () => { void loadOptions() } }, t('models.refresh')))),
+              h('button', { type: 'button', className: 'wg-text-button', disabled: loading || switching !== null, onClick: () => { void loadOptions(true) } }, t('models.refresh')))),
           actionError !== null && h('div', { className: 'wg-model-error', role: 'alert' }, actionError)))
     }
 
@@ -2267,15 +2376,13 @@ window.__ModuleLoader__.load({
       const [loading, setLoading] = useState({ codex: false, deepseek: false })
       const [busyId, setBusyId] = useState(null)
       const [handoff, setHandoff] = useState(true)
+      const [handoffTarget, setHandoffTarget] = useState('deepseek')
       const [note, setNote] = useState(null)
       const [error, setError] = useState(null)
       const requestSeq = useRef({ codex: 0, deepseek: 0 })
       const contexts = state && Array.isArray(state.contexts) ? state.contexts : []
-      const recipientsFor = (which) => (which === 'codex' ? ['deepseek', 'gemini'] : ['codex', 'gemini'])
-      const targetLabelFor = (which) => recipientsFor(which)
-        .map(key => t(`import.target.${key}`))
-        .join(t('import.targetJoin'))
-      const targetLabel = targetLabelFor(source)
+      const targetLabelFor = (targetKey) => t(`import.target.${targetKey || 'deepseek'}`)
+      const targetLabel = targetLabelFor(handoffTarget)
 
       const load = async (which) => {
         const nextSeq = (requestSeq.current[which] ?? 0) + 1
@@ -2322,18 +2429,24 @@ window.__ModuleLoader__.load({
         if (busyId !== null) return
         const importSource = source
         const importHandoff = handoff
+        const chosenTarget = handoffTarget || 'deepseek'
         setBusyId(item.id)
         setError(null)
         setNote(null)
         let result
         try {
-          result = await bridge.rpc('importContext', { source: importSource, id: item.id, handoff: importHandoff })
+          result = await bridge.rpc('importContext', {
+            source: importSource,
+            id: item.id,
+            handoff: importHandoff,
+            ...(importHandoff ? { targets: [chosenTarget] } : {}),
+          })
         } catch (rpcError) {
           result = { ok: false, error: { message: rpcError instanceof Error ? rpcError.message : String(rpcError) } }
         }
         if (result && result.ok === true) {
           setState(result.value)
-          const label = targetLabelFor(importSource)
+          const label = targetLabelFor(chosenTarget)
           setNote(t(importHandoff ? 'import.noteHandoff' : 'import.noteOnly', { title: item.title, target: label }))
         } else {
           const message = result && result.error ? result.error.message : 'unknown error'
@@ -2388,6 +2501,18 @@ window.__ModuleLoader__.load({
             h('span', { className: 'wg-import-handoff-text' },
               h('span', { className: 'wg-import-handoff-label' }, t('import.handoff', { target: targetLabel })),
               h('span', { className: 'wg-import-handoff-hint', id: 'wg-import-handoff-hint' }, t('import.handoffHint')))),
+          handoff && h('label', { className: 'wg-import-target-row' },
+            h('span', { className: 'wg-model-field-label' }, t('import.targetLabel')),
+            h('select', {
+              className: 'wg-model-select',
+              value: handoffTarget,
+              disabled: busyId !== null,
+              'aria-label': t('import.targetLabel'),
+              onChange: (event) => setHandoffTarget(event.target.value),
+            },
+            h('option', { value: 'deepseek' }, t('import.targetOption.lead')),
+            h('option', { value: 'codex' }, t('import.targetOption.codex')),
+            h('option', { value: 'gemini' }, t('import.targetOption.gemini')))),
           h('div', { className: 'wg-import-tools' },
             h('input', {
               className: 'wg-import-search',
@@ -3186,7 +3311,17 @@ window.__ModuleLoader__.load({
                 onRecallCancel: () => setRecallTarget(null),
                 onRecallConfirm: (messageId) => { void recallMessage(messageId) },
               })),
-              liveActive && h(LivePanel, { live, t, openMap: liveOpen, onToggle: toggleLive }),
+              liveActive && h(LivePanel, {
+                live, t, openMap: liveOpen, onToggle: toggleLive,
+                onStopGemini: async () => {
+                  try {
+                    const res = await bridge.rpc('cancelGemini', {})
+                    applyResult(res)
+                  } catch (err) {
+                    setActionError(t('error.actionFailed', { message: errorMessage(err) }))
+                  }
+                },
+              }),
               deepseekWorking && !liveDeepseekActive && h('div', { className: 'wg-typing', role: 'status', 'aria-live': 'polite' },
                 h('span', { className: 'wg-typing-dots', 'aria-hidden': true }, h('span'), h('span'), h('span')),
                 h('span', null, t('author.deepseek'), ' ', t('status.working'), '…')),

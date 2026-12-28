@@ -16,7 +16,8 @@
 ```text
 index.js              Host 入口、RPC、桥接工具、Agent 扫描
 client.js             DSH Web 侧栏 + React UI + 中英文词条 + CSS
-host/engine.js        房间/任务/审查/额度/模型状态机
+host/engine.js        房间/任务/审查/额度/模型双后端状态机
+host/antigravity.js   本机 Antigravity (`agy`) 探测、只读沙箱与 stream-json 运行器
 host/codex.js         Codex CLI 发现与运行
 host/contexts.js      Codex/DSH 历史枚举、过滤、导出
 host/models.js        Codex/DSH 模型目录与思考强度
@@ -41,7 +42,7 @@ npm test
 node tests/run-tests.mjs
 ```
 
-当前测试覆盖 37 个场景（见 `run-tests.mjs`），全部是离线、零依赖的：
+当前测试覆盖 43 个场景（见 `run-tests.mjs`），全部是离线、零依赖的：
 
 - `quota.js` 的额度文本解析与恢复时间；
 - 桥接工具准入规则；
@@ -176,7 +177,7 @@ Get-Content "$env:USERPROFILE\.dsh\codex-workgroup\logs\plugin.log" -Tail 80
 
 1. 运行 `npm test`，确认全部通过。
 2. 手工在 DSH 中验证：插件加载、侧栏出现、领队可用、Codex 任务/审查、模型切换，以及你改动的具体功能。
-3. 更新 `package.json` 版本号（当前 `0.5.0`）、`CHANGELOG.md`；如果支持新的 DSH 版本范围，更新 `engines.dsh`。
+3. 更新 `package.json` 版本号（当前 `0.6.0`）、`CHANGELOG.md`；如果支持新的 DSH 版本范围，更新 `engines.dsh`。
 4. 检查 `package.json` 的 `files` 是否包含所有运行时/文档资源（`host`、`docs`、`LICENSE` 等），并确认 `exports` 的 `./locale/*.json` 与 `./icon` 仍有效。
 5. 发布前安全检查：
    - 没有把个人工作目录写入 `cordis.patch.yml`；

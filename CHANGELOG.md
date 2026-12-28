@@ -2,6 +2,29 @@
 
 本项目的重要变更记录在该文件中。版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.6.0] - 2026-12-29
+
+### 新增
+
+- **接入本机 Antigravity / Google AI Pro 模型（`host/antigravity.js`）**：
+  - Gemini 成员新增「本机 · Antigravity (Google AI Pro)」模型组，自动探测本机 `agy.exe`（支持配置项、`WORKGROUP_AGY_PATH`、`%LOCALAPPDATA%\agy\bin\agy.exe` 与 `PATH`），动态读取 `agy models` 全部模型（包括 **Gemini 4 Neon / Carbon / Helium / Hydrogen**、**Orchestrator** 与 **Claude Opus / Sonnet 5.5**），对外使用 `agy:<slug>` 模型 ID（如 `agy:gemini-4-neon-high`），无需配置 `GEMINI_API_KEY`。
+  - 保留原有 Gemini API（Google AI Studio）全部模型与 `setGeminiKey` / `clearGeminiKey` 逻辑，可随时在「本机 · Antigravity」与「Gemini API」之间切换；本机模型调用失败时给出清晰中文错误，**绝不静默回退**到 API 或私自换模型。
+  - **严格只读沙箱边界**：每次运行动态生成私有临时 `--settings` 文件并配合 `--sandbox`、`--disable-slash-commands`，通过 `permissions.deny` 拦截写入/修改文件、命令执行、浏览器/外网访问、MCP、工作流与子代理工具，仅保留本地只读查看与多模态 `read_file`；进程结束自动清理临时文件，且自动屏蔽 `~/.dsh`、`~/.gemini`、`~/.ssh` 等敏感目录进入 `--add-dir`。
+  - **长上下文 stdin 传输与额度可视化**：统一通过 `--input-format stream-json --output-format stream-json` 从 `stdin` 发送请求（支持 500k+ 字符交接材料，不进命令行参数）；模型卡片自动展示 Antigravity CLI 版本与 Google AI Pro 剩余额度摘要（Gemini / Claude 5h 与周额度），并在选中本机模型时自动折叠 API Key 表单。
+  - **即时中止与进程清理**：新增 `cancelGemini` RPC 与实时动态面板「停止」按钮；撤回 `@gemini` 消息、手动停止或插件卸载（`dispose`）时立即中止运行中的 `agy` / `curl` 子进程树。
+
+### 优化
+
+- **领队统一判断单模型分流，杜绝双模型重复执行同一任务**：
+  - 无点名消息（包括拖入图片/PDF/文件的消息）统一先交由 DeepSeek 领队判断任务性质，选定唯一最合适的执行者（领队自己、Codex 或 Gemini/Antigravity），不再绕过领队抢跑只读 Gemini。
+  - 导入历史对话默认仅唤醒 DeepSeek 领队一人做只读梳理并推荐下一步交接模型（避免多个模型同时重复阅读同一份长历史浪费时间与额度）；导入卡片新增「交接阅读方」下拉框，支持按需显式指定 Codex 或 Gemini。
+  - 为领队唤醒与自动审查提示词注入实时 `Gemini 成员状态`（当前后端、具体模型名如 Gemini Neon / Claude Opus 5.5 及忙闲状态）；新增同会话活动 Codex 任务去重拦截与工具返回防重做提醒。
+- **全员中文思维链强化**：
+  - 为 DeepSeek 领队、Codex 与 Gemini（含本机 Antigravity 与 API）统一注入简体中文推理/思考链规范；全量中文化工具流式摘要。
+  - 本机 Antigravity 运行器同时兼容原生 `thinking_delta` 与流式 `<thinking>...</thinking>` 中文思考块分离器：实时将模型真实的中文思考推送到「思考链」面板、正式回答推送到「输出」面板（无思考内容时绝不伪造）。
+- 消息气泡标题栏新增本机/具体模型徽标（如 `本机 · Gemini Neon (High)`、`本机 · Claude Opus 5.5 (Medium)`）及 Gemini 耗时展示。
+- 离线测试从 37 项扩展至 **43 项**（含客户端中英文 269/269 词条对齐校验）；`STATE_VERSION` 保持 `v5` 无缝兼容。
+
 ## [0.5.0] - 2026-12-29
 
 ### 新增

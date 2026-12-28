@@ -20,13 +20,16 @@ import {
 } from './contexts.js'
 import { DEFAULT_GEMINI_MODEL, GEMINI_MODELS, generateGemini, resolveSystemProxy } from './gemini.js'
 import {
+  ANTIGRAVITY_MODEL_PREFIX, DEFAULT_ANTIGRAVITY_MODEL, isAntigravityModelId, probeAntigravity, runAntigravity,
+} from './antigravity.js'
+import {
   effortLabel, handoffSafeCodexEffort, listDshModelOptions, resolveCodexState, validateCodexSelection,
 } from './models.js'
 import {
   GEMINI_ROLE_PROMPT, LEAD_ROLE_PROMPT, buildCodexHandoffBody, buildCodexPrompt, buildContextHandoffPrompt,
   buildGeminiAskPrompt, buildGeminiContextHandoffPrompt, buildGeminiUserPrompt,
   buildReviewPrompt, buildTimeoutPrompt, buildUserWakePrompt,
-  describeCodexAvailability, parseWakeMarker,
+  describeCodexAvailability, describeGeminiAvailability, parseWakeMarker,
 } from './prompts.js'
 import { attachmentPromptLines, publicAttachment, resolveUploadPath, saveUpload } from './uploads.js'
 
@@ -58,7 +61,7 @@ function emptyLiveState() {
   return {
     deepseek: { active: false, status: 'idle', thinking: '', text: '', tools: [], updatedAt: null },
     codex: { active: false, taskId: null, title: '', progress: '', thinking: '', tools: [], updatedAt: null },
-    gemini: { active: false, status: 'idle', thinking: '', text: '', updatedAt: null },
+    gemini: { active: false, status: 'idle', thinking: '', text: '', tools: [], updatedAt: null },
   }
 }
 
@@ -86,6 +89,7 @@ function publicLiveState(live) {
       status: live.gemini.status,
       thinking: clip(live.gemini.thinking ?? '', 12_000),
       text: clip(live.gemini.text ?? '', 6_000),
+      tools: Array.isArray(live.gemini.tools) ? live.gemini.tools.slice(-16) : [],
       updatedAt: live.gemini.updatedAt ?? null,
     },
   }
@@ -127,6 +131,24 @@ function cleanTitle(text) {
   return title.length > 64 ? `${title.slice(0, 63)}…` : (title || 'Codex 任务')
 }
 
+const TOOL_STREAM_LABELS = {
+  read: '读取文件',
+  write: '写入文件',
+  edit: '编辑文件',
+  apply_patch: '应用补丁',
+  glob: '搜索文件',
+  grep: '搜索内容',
+  pwsh: '运行命令',
+  bash: '运行命令',
+  read_image: '查看图片',
+  web_search: '联网搜索',
+  web_fetch: '抓取网页',
+  skill: '加载技能',
+  load_workspace_dependencies: '加载工作区依赖',
+  workgroup_dispatch_codex: '交接给 Codex 执行',
+  workgroup_ask_gemini: '交接给 Gemini 分析',
+}
+
 function summarizeToolCall(name, rawArguments) {
   let args = null
   try { args = JSON.parse(rawArguments) } catch { args = null }
@@ -140,8 +162,11 @@ function summarizeToolCall(name, rawArguments) {
   if (name === 'web_search') return `联网搜索：${clip(arg('query') || rawArguments, 160)}`
   if (name === 'web_fetch') return `抓取网页：${clip(arg('url') || rawArguments, 160)}`
   if (name === 'read_image') return `查看图片：${clip(arg('file_path') || arg('path'), 160)}`
-  if (name === 'workgroup_dispatch_codex') return `派单给 Codex：${clip(arg('title') || arg('task'), 160)}`
-  return `${name}`
+  if (name === 'skill') return `加载技能：${clip(arg('name') || rawArguments, 120)}`
+  if (name === 'load_workspace_dependencies') return '加载工作区依赖'
+  if (name === 'workgroup_dispatch_codex') return `交接给 Codex：${clip(arg('title') || arg('task'), 160)}`
+  if (name === 'workgroup_ask_gemini') return `交接给 Gemini 分析：${clip(arg('question') || rawArguments, 160)}`
+  return TOOL_STREAM_LABELS[name] ?? `调用工具：${name}`
 }
 
 function describeError(error, depth = 0) {
@@ -183,6 +208,9 @@ export class WorkgroupEngine {
     if (this.freshState && typeof config.codexExecutable === 'string') {
       this.state.settings.codexExecutable = config.codexExecutable.trim()
     }
+    if (this.freshState && typeof config.antigravityExecutable === 'string') {
+      this.state.settings.antigravityExecutable = config.antigravityExecutable.trim()
+    }
     if (!this.freshState && this.state.room.workspace === '') this.state.room.workspace = workspace
 
     this.offSessionEvent = null
@@ -214,8 +242,25 @@ export class WorkgroupEngine {
     this.geminiActive = 0
     this.geminiError = null
     this.geminiConfigured = false
+    this.geminiApiKeyConfigured = false
     this.geminiKeyChecked = false
     this.geminiRequest = null
+    this.antigravityRequest = null
+    this.antigravityProbe = null
+    this.activeGeminiRun = null
+    this.geminiCancelGeneration = 0
+    this.localAntigravity = {
+      available: false,
+      executable: null,
+      source: null,
+      version: null,
+      models: [],
+      usage: [],
+      usageSummary: '',
+      error: null,
+      checkedAt: 0,
+    }
+    this.localProbePromise = null
     this.geminiModels = [...GEMINI_MODELS]
     this.pendingUploads = new Map()
     this.live = emptyLiveState()
@@ -324,26 +369,36 @@ export class WorkgroupEngine {
   }
 
   geminiLiveStart() {
-    this.live.gemini = { active: true, status: 'thinking', thinking: '', text: '', updatedAt: nowMs() }
+    this.live.gemini = { active: true, status: 'thinking', thinking: '', text: '', tools: [], updatedAt: nowMs() }
     this.touchLive(true)
   }
 
   geminiLiveDelta(delta) {
-    if (delta === null || delta === undefined || typeof delta.text !== 'string' || delta.text === '') return
+    if (delta === null || delta === undefined || typeof delta !== 'object') return
     if (!this.live.gemini.active) return
-    if (delta.kind === 'thought') {
-      this.live.gemini.thinking = clip(`${this.live.gemini.thinking}${delta.text}`, 12_000)
+    const text = typeof delta.text === 'string' ? delta.text : ''
+    if (delta.kind === 'thought' && text !== '') {
+      this.live.gemini.thinking = clip(`${this.live.gemini.thinking}${text}`, 12_000)
       this.live.gemini.status = 'thinking'
-    } else if (delta.kind === 'text') {
-      this.live.gemini.text = clip(`${this.live.gemini.text}${delta.text}`, 6_000)
+    } else if (delta.kind === 'text' && text !== '') {
+      this.live.gemini.text = clip(`${this.live.gemini.text}${text}`, 6_000)
       this.live.gemini.status = 'speaking'
+    } else if (delta.kind === 'tool' && text !== '') {
+      if (!Array.isArray(this.live.gemini.tools)) this.live.gemini.tools = []
+      this.live.gemini.tools.push(clip(text, 220))
+      if (this.live.gemini.tools.length > 16) this.live.gemini.tools.shift()
+      this.live.gemini.status = 'tool'
+    } else if (delta.kind === 'status' && text !== '') {
+      this.live.gemini.status = text
+    } else {
+      return
     }
     this.live.gemini.updatedAt = nowMs()
     this.touchLive()
   }
 
   geminiLiveEnd() {
-    this.live.gemini = { active: false, status: 'idle', thinking: '', text: '', updatedAt: nowMs() }
+    this.live.gemini = { active: false, status: 'idle', thinking: '', text: '', tools: [], updatedAt: nowMs() }
     this.touchLive(true)
   }
 
@@ -837,6 +892,12 @@ export class WorkgroupEngine {
       this.running = null
       try { running.controller.abort() } catch { /* ignore */ }
     }
+    if (this.activeGeminiRun !== null) {
+      const activeGemini = this.activeGeminiRun
+      this.activeGeminiRun = null
+      try { activeGemini.controller.abort() } catch { /* ignore */ }
+    }
+    this.geminiCancelGeneration += 1
     this.persistNow()
     const handle = this.workerHandle
     this.workerHandle = null
@@ -882,19 +943,121 @@ export class WorkgroupEngine {
     return typeof env === 'string' && env.trim() !== '' ? env.trim() : null
   }
 
-  async refreshGeminiAvailability() {
+  configuredAntigravityPath() {
+    return (this.state.settings.antigravityExecutable || this.config.antigravityExecutable || '').trim()
+  }
+
+  async ensureAntigravityProbe(force = false, includeUsage = false) {
+    const now = nowMs()
+    if (!force && this.localAntigravity.checkedAt > 0 && now - this.localAntigravity.checkedAt < 60_000
+      && (!includeUsage || this.localAntigravity.usageSummary !== '' || !this.localAntigravity.available)) {
+      return this.localAntigravity
+    }
+    if (this.localProbePromise !== null) return this.localProbePromise
+    const configuredPath = this.configuredAntigravityPath()
+    const runProbe = async () => {
+      let snapshot
+      try {
+        if (typeof this.antigravityProbe === 'function') {
+          snapshot = await this.antigravityProbe({ force, configuredPath, includeUsage })
+        } else if (this.config.disableLocalAntigravity === true) {
+          snapshot = {
+            available: false, executable: null, source: 'disabled', version: null,
+            models: [], usage: [], usageSummary: '', error: '已禁用本机 Antigravity 探测',
+          }
+        } else {
+          snapshot = await probeAntigravity({ configuredPath, includeUsage })
+        }
+      } catch (error) {
+        snapshot = {
+          available: false, executable: null, source: 'error', version: null,
+          models: [], usage: [], usageSummary: '', error: this.errorText(error),
+        }
+      }
+      this.localAntigravity = {
+        available: snapshot?.available === true,
+        executable: snapshot?.executable ?? null,
+        source: snapshot?.source ?? null,
+        version: snapshot?.version ?? null,
+        models: Array.isArray(snapshot?.models) ? snapshot.models : [],
+        usage: Array.isArray(snapshot?.usage) ? snapshot.usage : [],
+        usageSummary: typeof snapshot?.usageSummary === 'string' ? snapshot.usageSummary : '',
+        error: typeof snapshot?.error === 'string' && snapshot.error !== '' ? snapshot.error : null,
+        checkedAt: nowMs(),
+      }
+      return this.localAntigravity
+    }
+    this.localProbePromise = runProbe().finally(() => { this.localProbePromise = null })
+    return this.localProbePromise
+  }
+
+  isLocalGeminiModel(modelId = this.geminiModel()) {
+    return typeof modelId === 'string' && modelId.trim().startsWith(ANTIGRAVITY_MODEL_PREFIX)
+  }
+
+  findGeminiModelDescriptor(modelId = this.geminiModel()) {
+    const id = typeof modelId === 'string' ? modelId.trim() : ''
+    if (id === '') return null
+    if (id.startsWith(ANTIGRAVITY_MODEL_PREFIX)) {
+      return this.localAntigravity.models.find(item => item.id === id) ?? null
+    }
+    return this.geminiModels.find(item => item.id === id) ?? null
+  }
+
+  computeGeminiConfigured() {
+    const selected = this.geminiModel()
+    if (selected.startsWith(ANTIGRAVITY_MODEL_PREFIX)) {
+      if (typeof this.antigravityRequest === 'function') return true
+      return this.localAntigravity.available === true
+        && this.localAntigravity.models.some(item => item.id === selected)
+    }
+    if (typeof this.geminiRequest === 'function') return this.geminiConfigured || this.geminiApiKeyConfigured
+    return this.geminiApiKeyConfigured
+  }
+
+  syncGeminiConfiguredState() {
+    const next = this.computeGeminiConfigured()
+    const changed = this.geminiConfigured !== next
+    this.geminiConfigured = next
+    if (next && (this.geminiError === '未配置 Gemini API Key' || /尚未配置/.test(String(this.geminiError ?? '')))) {
+      this.geminiError = null
+    }
+    return changed
+  }
+
+  async refreshGeminiAvailability(options = {}) {
     const key = await this.resolveGeminiKey()
-    const configured = key !== null
-    const changed = this.geminiConfigured !== configured
-    this.geminiConfigured = configured
+    this.geminiApiKeyConfigured = key !== null
     this.geminiKeyChecked = true
-    if (configured && this.geminiError === '未配置 Gemini API Key') this.geminiError = null
+    const forceLocal = options?.forceLocal === true
+    const needsAutoUpgradeProbe = !this.freshState
+      && this.state.settings.antigravityMigrated !== true
+      && this.state.settings.geminiModel === DEFAULT_GEMINI_MODEL
+      && this.config.disableLocalAntigravity !== true
+    if (forceLocal || this.isLocalGeminiModel() || options?.probeLocal === true || needsAutoUpgradeProbe) {
+      await this.ensureAntigravityProbe(forceLocal, options?.includeUsage === true)
+    } else if (this.localAntigravity.checkedAt === 0 && typeof this.antigravityProbe === 'function') {
+      await this.ensureAntigravityProbe(false, false)
+    }
+    let migrated = false
+    if (needsAutoUpgradeProbe && this.localAntigravity.available) {
+      const preferred = this.localAntigravity.models.find(item => item.id === DEFAULT_ANTIGRAVITY_MODEL)
+        ?? this.localAntigravity.models[0]
+      if (preferred !== undefined) {
+        this.state.settings.geminiModel = preferred.id
+        this.state.settings.antigravityMigrated = true
+        this.geminiError = null
+        migrated = true
+        this.diag(`auto-migrated existing state geminiModel to local Antigravity: ${preferred.id}`)
+      }
+    }
+    const changed = this.syncGeminiConfiguredState() || migrated
     if (changed) {
       this.bump()
       this.persistNow()
-      this.diag(`gemini availability: ${configured ? 'configured' : 'not configured'}`)
+      this.diag(`gemini availability: ${this.geminiConfigured ? 'configured' : 'not configured'} (model=${this.geminiModel()})`)
     }
-    return configured
+    return this.geminiConfigured
   }
 
   geminiModel() {
@@ -903,22 +1066,56 @@ export class WorkgroupEngine {
   }
 
   geminiMember() {
+    const model = this.geminiModel()
+    const isLocal = this.isLocalGeminiModel(model)
+    const info = this.findGeminiModelDescriptor(model)
+    const configured = isLocal
+      ? (typeof this.antigravityRequest === 'function'
+        ? this.geminiConfigured !== false
+        : (this.localAntigravity.available && this.localAntigravity.models.some(item => item.id === model)))
+      : (this.geminiConfigured || this.geminiApiKeyConfigured)
+    const effectiveError = isLocal && !configured && this.geminiError === null
+      ? this.localAntigravity.error
+      : this.geminiError
     const status = this.geminiActive > 0
       ? 'working'
-      : !this.geminiConfigured
+      : !configured
         ? 'unconfigured'
-        : this.geminiError !== null
+        : effectiveError !== null
           ? 'error'
           : 'idle'
     return {
       status,
       role: 'analyst',
-      configured: this.geminiConfigured,
-      model: this.geminiModel(),
+      provider: isLocal ? 'antigravity' : 'gemini-api',
+      backend: isLocal ? 'antigravity' : 'api',
+      configured,
+      apiConfigured: this.geminiApiKeyConfigured || (!isLocal && this.geminiConfigured),
+      localAvailable: this.localAntigravity.available,
+      localVersion: this.localAntigravity.version,
+      localError: this.localAntigravity.error,
+      localUsageSummary: this.localAntigravity.usageSummary,
+      model,
+      modelName: info?.name ?? model,
+      family: info?.family ?? 'gemini',
+      badge: info?.badge ?? (isLocal ? '本机' : 'API'),
       queued: this.geminiPending,
-      error: this.geminiError,
+      error: effectiveError,
       capabilities: ['image', 'video', 'audio', 'pdf', 'long-context', 'second-opinion'],
     }
+  }
+
+  geminiLine() {
+    const member = this.geminiMember()
+    return describeGeminiAvailability({
+      configured: member.configured,
+      provider: member.provider,
+      model: member.model,
+      modelName: member.modelName,
+      status: member.status,
+      queued: member.queued,
+      error: member.error,
+    })
   }
 
   async setGeminiKey(apiKey) {
@@ -943,6 +1140,21 @@ export class WorkgroupEngine {
     }
     await this.refreshGeminiAvailability()
     this.geminiError = null
+    this.bump()
+    this.persistNow()
+    return this.publicState()
+  }
+
+  cancelGemini() {
+    if (this.geminiActive === 0 && this.geminiPending === 0 && this.activeGeminiRun === null) {
+      throw new WorkgroupError('workgroup/not-cancellable', '当前没有正在运行或排队的 Gemini 分析任务')
+    }
+    this.geminiCancelGeneration += 1
+    if (this.activeGeminiRun !== null) {
+      try { this.activeGeminiRun.controller.abort() } catch { /* ignore */ }
+    }
+    this.geminiLiveEnd()
+    this.addSystemStatus('已取消当前 Gemini 分析任务。')
     this.bump()
     this.persistNow()
     return this.publicState()
@@ -1016,17 +1228,71 @@ export class WorkgroupEngine {
     })
   }
 
-  async executeGemini({ system, prompt, attachments = [], model, timeoutMs = 180_000, onDelta }) {
+  async executeGemini({ system, prompt, attachments = [], model, timeoutMs = 180_000, signal, onDelta, onSpawn }) {
     const selectedModel = typeof model === 'string' && model.trim() !== '' ? model.trim() : this.geminiModel()
-    if (typeof this.geminiRequest === 'function') {
-      return await this.geminiRequest({
-        system, prompt, attachments, model: selectedModel, timeoutMs,
-        ...(typeof onDelta === 'function' ? { stream: true, onDelta } : {}),
+    if (selectedModel.startsWith(ANTIGRAVITY_MODEL_PREFIX)) {
+      if (!isAntigravityModelId(selectedModel)) {
+        throw new WorkgroupError('workgroup/model-invalid', `本机 Antigravity 模型名不合法：${selectedModel}`)
+      }
+      const workspace = this.state.room.workspace
+      if (typeof this.antigravityRequest === 'function') {
+        const res = await this.antigravityRequest({
+          system, prompt, attachments, model: selectedModel, workspace, timeoutMs, signal,
+          ...(typeof onDelta === 'function' ? { onDelta } : {}),
+        })
+        return { provider: 'antigravity', model: selectedModel, ...res }
+      }
+      if (this.localAntigravity.checkedAt === 0 || !this.localAntigravity.available) {
+        await this.ensureAntigravityProbe(false, false)
+      }
+      if (!this.localAntigravity.available || this.localAntigravity.executable === null) {
+        throw new WorkgroupError(
+          'workgroup/antigravity-unavailable',
+          this.localAntigravity.error || '本机 Antigravity 不可用；请确认已安装并登录 Antigravity，或在「模型与思考」中切回 Gemini API 模型。',
+        )
+      }
+      if (!this.localAntigravity.models.some(item => item.id === selectedModel)) {
+        await this.ensureAntigravityProbe(true, false)
+        if (!this.localAntigravity.models.some(item => item.id === selectedModel)) {
+          throw new WorkgroupError(
+            'workgroup/model-unavailable',
+            `本机 Antigravity 当前账号未提供模型 ${selectedModel}；请在「模型与思考」中刷新并切换其他模型（系统不会自动回退到 Gemini API）。`,
+          )
+        }
+      }
+      return await runAntigravity({
+        executable: this.localAntigravity.executable,
+        configuredPath: this.configuredAntigravityPath(),
+        model: selectedModel,
+        system,
+        prompt,
+        attachments,
+        workspace,
+        timeoutMs,
+        signal,
+        onDelta,
+        onSpawn,
       })
     }
+
+    if (selectedModel.includes(':')) {
+      throw new WorkgroupError('workgroup/model-invalid', `未识别的 Gemini 模型前缀：${selectedModel}`)
+    }
+    if (typeof this.geminiRequest === 'function') {
+      const res = await this.geminiRequest({
+        system, prompt, attachments, model: selectedModel, timeoutMs, signal,
+        ...(typeof onDelta === 'function' ? { stream: true, onDelta } : {}),
+      })
+      return { provider: 'gemini-api', ...res }
+    }
     const apiKey = await this.resolveGeminiKey()
-    if (apiKey === null) throw new WorkgroupError('workgroup/gemini-key', 'Gemini 尚未配置 API Key')
-    return await generateGemini({
+    if (apiKey === null) {
+      throw new WorkgroupError(
+        'workgroup/gemini-key',
+        '当前选中的是 Gemini API 模型，但尚未配置 API Key；请在「模型与思考」中切换到「本机 · Antigravity」模型，或填写 Gemini API Key。',
+      )
+    }
+    const result = await generateGemini({
       apiKey,
       model: selectedModel,
       system,
@@ -1034,8 +1300,10 @@ export class WorkgroupEngine {
       attachments,
       proxyUrl: resolveSystemProxy(),
       timeoutMs,
+      signal,
       ...(typeof onDelta === 'function' ? { stream: true, onDelta } : {}),
     })
+    return { provider: 'gemini-api', ...result }
   }
 
   enqueueGeminiTask(work) {
@@ -1321,7 +1589,7 @@ export class WorkgroupEngine {
           const id = typeof chunk.id === 'string' ? chunk.id : ''
           if (name !== '' && id !== '' && !this.liveToolSeen.has(id)) {
             this.liveToolSeen.add(id)
-            const label = name === 'workgroup_dispatch_codex' || name === 'workgroup_ask_gemini' ? `调用工具：${name}` : `调用工具：${name}`
+            const label = TOOL_STREAM_LABELS[name] ?? `调用工具：${name}`
             live.tools.push(label)
             if (live.tools.length > 16) live.tools.shift()
           }
@@ -1534,8 +1802,15 @@ export class WorkgroupEngine {
         this.persistNow()
         return this.publicState()
       }
-      if (!this.geminiConfigured) {
-        this.addSystemError('Gemini 尚未配置可用的 API Key。请在「模型与思考」里设置 Gemini API Key，或让 DeepSeek 领队先处理。')
+      if (this.isLocalGeminiModel() && this.localAntigravity.checkedAt === 0 && typeof this.antigravityRequest !== 'function') {
+        await this.refreshGeminiAvailability({ forceLocal: true })
+      }
+      const member = this.geminiMember()
+      if (!member.configured) {
+        const errHint = this.isLocalGeminiModel()
+          ? (member.error || '本机 Antigravity 当前不可用。请确认已安装并登录 Antigravity，或在「模型与思考」中切换模型。')
+          : 'Gemini API 尚未配置密钥。请在右侧「模型与思考」中切换到「本机 · Antigravity」模型（无需 API Key），或设置 Gemini API Key。'
+        this.addSystemError(errHint)
         this.persistNow()
         return this.publicState()
       }
@@ -1544,10 +1819,12 @@ export class WorkgroupEngine {
       return this.publicState()
     }
 
-    // No explicit mention, but a user-dropped image/video/audio/PDF is routed to
-    // Gemini's multimodal strength. Text-only files and plain text still go to
-    // the DeepSeek lead, who can consult Gemini or dispatch Codex.
-    if (mentions.length === 0 && hasMedia && this.geminiConfigured) {
+    // All unmentioned messages (including messages with images/PDFs/files) and
+    // multi-mention messages go to the DeepSeek lead first so the lead decides
+    // which single model is best suited (self, Codex, or Gemini/Antigravity) and
+    // avoids running two models on the same task. Only fall back directly to
+    // Gemini when the lead itself is in an error state and media was attached.
+    if (mentions.length === 0 && hasMedia && this.workerError !== null && this.geminiMember().configured) {
       this.startGeminiDirect({ userMessage, text: raw, attachments })
       this.persistNow()
       return this.publicState()
@@ -1557,6 +1834,7 @@ export class WorkgroupEngine {
       text: raw,
       workspace: this.state.room.workspace,
       quotaLine: this.quotaLine(),
+      geminiLine: this.geminiLine(),
       taskSummary: this.taskSummary(),
       bothMentioned: codexMentioned && leadMentioned,
       mentions,
@@ -1569,48 +1847,67 @@ export class WorkgroupEngine {
     return this.publicState()
   }
 
+  buildGeminiReplyMeta(result, extra = {}) {
+    const modelId = result.model ?? this.geminiModel()
+    const info = this.findGeminiModelDescriptor(modelId)
+    const provider = result.provider ?? (this.isLocalGeminiModel(modelId) ? 'antigravity' : 'gemini-api')
+    const processList = Array.isArray(result.process) ? result.process.filter(Boolean).slice(-24) : []
+    return {
+      model: modelId,
+      ...(info?.name ? { modelName: info.name } : {}),
+      provider,
+      durationMs: result.durationMs ?? null,
+      ...extra,
+      ...(typeof result.thinking === 'string' && result.thinking.trim() !== '' ? { thinking: clip(result.thinking, 12_000) } : {}),
+      ...(processList.length > 0 ? { process: processList } : {}),
+    }
+  }
+
   startGeminiDirect({ userMessage, text, attachments = [] }) {
     this.geminiError = null
     const sourceId = userMessage.id
     const workspace = this.state.room.workspace
+    const generation = this.geminiCancelGeneration
     const task = this.enqueueGeminiTask(async () => {
-      if (this.disposed || this.isMessageRecalled(sourceId)) return
+      if (this.disposed || this.geminiCancelGeneration !== generation || this.isMessageRecalled(sourceId)) return
+      const controller = new AbortController()
+      const runRecord = { controller, sourceMessageId: sourceId, child: null }
+      this.activeGeminiRun = runRecord
       this.geminiLiveStart()
       try {
+        const localAntigravity = this.isLocalGeminiModel()
         const prompt = buildGeminiUserPrompt({
           text,
           workspace,
           attachments: attachments.map(publicAttachment),
           contexts: this.state.contexts,
+          localAntigravity,
         })
         const result = await this.executeGemini({
           system: GEMINI_ROLE_PROMPT,
           prompt,
           attachments: this.geminiAttachmentPayloads(attachments),
           timeoutMs: 240_000,
+          signal: controller.signal,
+          onSpawn: (child) => { runRecord.child = child },
           onDelta: (delta) => this.geminiLiveDelta(delta),
         })
-        if (this.disposed || this.isMessageRecalled(sourceId)) return
+        if (this.disposed || this.geminiCancelGeneration !== generation || this.isMessageRecalled(sourceId)) return
         this.geminiError = null
         const reply = this.addMessage({
           author: 'gemini',
           kind: 'message',
           text: result.text,
-          meta: {
-            model: result.model ?? this.geminiModel(),
-            durationMs: result.durationMs ?? null,
-            source: 'direct',
-            userMessageId: sourceId,
-            ...(typeof result.thinking === 'string' && result.thinking.trim() !== '' ? { thinking: clip(result.thinking, 12_000) } : {}),
-          },
+          meta: this.buildGeminiReplyMeta(result, { source: 'direct', userMessageId: sourceId }),
         })
-        this.diag(`gemini replied (${reply.id}) model=${result.model ?? this.geminiModel()}`)
+        this.diag(`gemini replied (${reply.id}) model=${result.model ?? this.geminiModel()} provider=${result.provider ?? 'unknown'}`)
       } catch (error) {
-        if (this.disposed) return
+        if (this.disposed || controller.signal.aborted || this.geminiCancelGeneration !== generation || this.isMessageRecalled(sourceId)) return
         this.geminiError = clip(this.errorText(error), 2_000)
         this.addSystemError(`Gemini 分析失败：${this.geminiError}`)
         this.diag(`gemini direct failed: ${this.errorText(error)}`)
       } finally {
+        if (this.activeGeminiRun === runRecord) this.activeGeminiRun = null
         this.geminiLiveEnd()
         this.persistNow()
       }
@@ -1619,13 +1916,18 @@ export class WorkgroupEngine {
     return task
   }
 
-  startGeminiHandoff(entry) {
+  startGeminiHandoff(entry, { parallelLead = false } = {}) {
     this.geminiError = null
     const workspace = this.state.room.workspace
+    const generation = this.geminiCancelGeneration
     const task = this.enqueueGeminiTask(async () => {
-      if (this.disposed) return
+      if (this.disposed || this.geminiCancelGeneration !== generation) return
+      const controller = new AbortController()
+      const runRecord = { controller, sourceMessageId: null, child: null }
+      this.activeGeminiRun = runRecord
       this.geminiLiveStart()
       try {
+        const localAntigravity = this.isLocalGeminiModel()
         let transcript = ''
         try { transcript = await fs.promises.readFile(entry.transcriptPath, 'utf8') } catch { transcript = '' }
         const prompt = buildGeminiContextHandoffPrompt({
@@ -1633,35 +1935,34 @@ export class WorkgroupEngine {
           contexts: this.state.contexts.filter(item => item.id !== entry.id),
           workspace,
           transcript,
+          parallelLead,
+          localAntigravity,
         })
         const result = await this.executeGemini({
           system: GEMINI_ROLE_PROMPT,
           prompt,
           attachments: [],
           timeoutMs: 300_000,
+          signal: controller.signal,
+          onSpawn: (child) => { runRecord.child = child },
           onDelta: (delta) => this.geminiLiveDelta(delta),
         })
-        if (this.disposed) return
+        if (this.disposed || this.geminiCancelGeneration !== generation) return
         this.geminiError = null
         this.addMessage({
           author: 'gemini',
           kind: 'message',
           text: result.text,
-          meta: {
-            model: result.model ?? this.geminiModel(),
-            durationMs: result.durationMs ?? null,
-            contextId: entry.id,
-            handoff: true,
-            ...(typeof result.thinking === 'string' && result.thinking.trim() !== '' ? { thinking: clip(result.thinking, 12_000) } : {}),
-          },
+          meta: this.buildGeminiReplyMeta(result, { contextId: entry.id, handoff: true }),
         })
         this.diag(`gemini handoff replied for context ${entry.id}`)
       } catch (error) {
-        if (this.disposed) return
+        if (this.disposed || controller.signal.aborted || this.geminiCancelGeneration !== generation) return
         this.geminiError = clip(this.errorText(error), 2_000)
         this.addSystemError(`Gemini 历史对话交接失败：${this.geminiError}`)
         this.diag(`gemini handoff failed: ${this.errorText(error)}`)
       } finally {
+        if (this.activeGeminiRun === runRecord) this.activeGeminiRun = null
         this.geminiLiveEnd()
         this.persistNow()
       }
@@ -1686,44 +1987,67 @@ export class WorkgroupEngine {
   async askGeminiFromLead({ question, attachmentIds } = {}) {
     const text = typeof question === 'string' ? question.trim() : ''
     if (text === '') throw new WorkgroupError('workgroup/empty', '请给 Gemini 一个具体问题')
-    if (!this.geminiKeyChecked && this.geminiConfigured === false) await this.refreshGeminiAvailability()
-    if (!this.geminiConfigured) throw new WorkgroupError('workgroup/gemini-key', 'Gemini 尚未配置 API Key')
+    if (this.isLocalGeminiModel()) {
+      if (this.localAntigravity.checkedAt === 0 && typeof this.antigravityRequest !== 'function') {
+        await this.refreshGeminiAvailability({ forceLocal: true })
+      }
+    } else if (!this.geminiKeyChecked && this.geminiConfigured === false) {
+      await this.refreshGeminiAvailability()
+    }
+    const member = this.geminiMember()
+    if (!member.configured) {
+      throw new WorkgroupError(
+        this.isLocalGeminiModel() ? 'workgroup/antigravity-unavailable' : 'workgroup/gemini-key',
+        this.isLocalGeminiModel()
+          ? (member.error || '本机 Antigravity 当前不可用，请检查登录状态或切换模型')
+          : '当前 Gemini API 模型尚未配置 API Key（可在右侧切换为本机 Antigravity 模型或配置密钥）',
+      )
+    }
     const attachments = Array.isArray(attachmentIds) && attachmentIds.length > 0
       ? this.attachmentsByIds(attachmentIds)
       : this.latestUserAttachments()
     const workspace = this.state.room.workspace
+    const localAntigravity = this.isLocalGeminiModel()
     const prompt = buildGeminiAskPrompt({
       question: text,
       workspace,
       attachments: attachments.map(publicAttachment),
       contexts: this.state.contexts,
+      localAntigravity,
     })
+    const generation = this.geminiCancelGeneration
     try {
       const result = await this.enqueueGeminiTask(async () => {
+        if (this.disposed || this.geminiCancelGeneration !== generation) {
+          throw new WorkgroupError('workgroup/cancelled', 'Gemini 分析任务已取消')
+        }
+        const controller = new AbortController()
+        const runRecord = { controller, sourceMessageId: null, child: null }
+        this.activeGeminiRun = runRecord
         this.geminiLiveStart()
         try {
-        const answer = await this.executeGemini({
-          system: GEMINI_ROLE_PROMPT,
-          prompt,
-          attachments: this.geminiAttachmentPayloads(attachments),
-          timeoutMs: 240_000,
-          onDelta: (delta) => this.geminiLiveDelta(delta),
-        })
-        this.geminiError = null
-        this.addMessage({
-          author: 'gemini',
-          kind: 'message',
-          text: answer.text,
-          meta: {
-            model: answer.model ?? this.geminiModel(),
-            durationMs: answer.durationMs ?? null,
-            askedByLead: true,
-            ...(typeof answer.thinking === 'string' && answer.thinking.trim() !== '' ? { thinking: clip(answer.thinking, 12_000) } : {}),
-            ...(attachments.length > 0 ? { attachments: attachments.map(publicAttachment) } : {}),
-          },
-        })
-        return answer
+          const answer = await this.executeGemini({
+            system: GEMINI_ROLE_PROMPT,
+            prompt,
+            attachments: this.geminiAttachmentPayloads(attachments),
+            timeoutMs: 240_000,
+            signal: controller.signal,
+            onSpawn: (child) => { runRecord.child = child },
+            onDelta: (delta) => this.geminiLiveDelta(delta),
+          })
+          this.geminiError = null
+          this.addMessage({
+            author: 'gemini',
+            kind: 'message',
+            text: answer.text,
+            meta: this.buildGeminiReplyMeta(answer, {
+              askedByLead: true,
+              ...(attachments.length > 0 ? { attachments: attachments.map(publicAttachment) } : {}),
+            }),
+          })
+          return answer
         } finally {
+          if (this.activeGeminiRun === runRecord) this.activeGeminiRun = null
           this.geminiLiveEnd()
         }
       })
@@ -1731,9 +2055,11 @@ export class WorkgroupEngine {
       return result
     } catch (error) {
       const message = this.errorText(error)
-      this.geminiError = clip(message, 2_000)
-      this.addSystemError(`Gemini 分析失败：${this.geminiError}`)
-      this.persistNow()
+      if (!/已取消/.test(message)) {
+        this.geminiError = clip(message, 2_000)
+        this.addSystemError(`Gemini 分析失败：${this.geminiError}`)
+        this.persistNow()
+      }
       throw new WorkgroupError('workgroup/gemini-failed', `Gemini 分析失败：${clip(message, 800)}`)
     }
   }
@@ -1771,6 +2097,7 @@ export class WorkgroupEngine {
   forceReviewText(task, result, round, maxRounds) {
     const prompt = buildReviewPrompt({
       task, result: result.finalText ?? '', workspace: this.state.room.workspace, quotaLine: this.quotaLine(),
+      geminiLine: this.geminiLine(),
       round, maxRounds, durationMs: result.durationMs ?? (Date.now() - (task.startedAt ?? Date.now())),
       contexts: this.state.contexts,
       continuous: this.reviewContinuousInfo(task),
@@ -1864,9 +2191,17 @@ export class WorkgroupEngine {
     } else if (context?.kind === 'review' && !context.taskId) {
       rootTaskId = null
     }
+    const resolvedTitle = typeof title === 'string' && title.trim() !== '' ? title.trim() : cleanTitle(body)
+    const duplicate = this.state.tasks.find(existing => existing.sessionId === this.state.room.id
+      && ACTIVE_TASK_STATUSES.has(existing.status)
+      && existing.cancelRequested !== true
+      && existing.body.trim() === body)
+    if (duplicate !== undefined) {
+      return `任务 #${duplicate.id.replace(/^task-/, '')}「${duplicate.title}」已在 Codex 队列或运行中，无需重复派单；为避免浪费时间，请勿再让其他模型重复执行该任务。`
+    }
     const created = this.createCodexTask({
       body,
-      title: typeof title === 'string' && title.trim() !== '' ? title.trim() : cleanTitle(body),
+      title: resolvedTitle,
       source: 'lead',
       round,
       rootTaskId,
@@ -1879,9 +2214,9 @@ export class WorkgroupEngine {
     const auto = this.state.settings.autoResume
     if (created.status === 'waiting_quota') {
       const until = formatQuotaTime(created.resumeAt ?? this.state.quota.limitedUntil, nowMs())
-      return `已把任务 #${created.id.replace(/^task-/, '')} 排入 Codex 队列。Codex 当前额度受限，预计 ${until} 恢复${auto ? '后自动继续' : ''}；完成后系统会自动唤醒你审查，你无需等待。`
+      return `已把任务 #${created.id.replace(/^task-/, '')} 排入 Codex 队列。Codex 当前额度受限，预计 ${until} 恢复${auto ? '后自动继续' : ''}；完成后系统会自动唤醒你审查，你无需等待，也请勿再把同一任务同时交给其他模型。`
     }
-    return `已交给 Codex（任务 #${created.id.replace(/^task-/, '')}）。完成后系统会自动唤醒你审查，你不需要等待。`
+    return `已交给 Codex（任务 #${created.id.replace(/^task-/, '')}）。完成后系统会自动唤醒你审查，你不需要等待；为避免两个模型同时干同一件任务浪费时间，请勿再把同一任务交给 Gemini 或自己重复修改。`
   }
 
   async setWorkspace(workspace) {
@@ -2010,17 +2345,37 @@ export class WorkgroupEngine {
         changed.push(value === '' ? 'Codex 程序恢复自动发现' : `Codex 程序改为 ${value}`)
       }
     }
+    if (typeof patch.antigravityExecutable === 'string') {
+      const value = patch.antigravityExecutable.trim().replace(/^"|"$/g, '')
+      if (value !== '') {
+        let stat = null
+        try { stat = fs.statSync(value) } catch { stat = null }
+        if (stat === null || !stat.isFile()) {
+          throw new WorkgroupError('workgroup/invalid-setting', `Antigravity CLI 路径不存在或不是文件：${value}`)
+        }
+      }
+      if (value !== this.state.settings.antigravityExecutable) {
+        next.antigravityExecutable = value
+        changed.push(value === '' ? '本机 Antigravity 程序恢复自动发现' : `本机 Antigravity 程序改为 ${value}`)
+      }
+    }
     if (changed.length > 0) {
       Object.assign(this.state.settings, next)
       if (next.codexExecutable !== undefined) {
         this.executableInfo = null
         this.executableResolvedAt = 0
       }
+      if (next.antigravityExecutable !== undefined) {
+        this.localAntigravity.checkedAt = 0
+      }
       this.addSystemStatus(`工作组设置已更新：${changed.join('；')}`)
       this.bump()
       this.persistNow()
       if (next.codexExecutable !== undefined && !this.disposed) {
         void this.resolveExecutable(true).catch(() => {})
+      }
+      if (next.antigravityExecutable !== undefined && !this.disposed) {
+        void this.refreshGeminiAvailability({ forceLocal: true }).catch(() => {})
       }
     }
     return this.publicState()
@@ -2072,10 +2427,14 @@ export class WorkgroupEngine {
     if (entry.assetCount > 0) lines.push(`- 图片附件：${entry.assetCount} 个，已复制到同目录的 .assets 文件夹；具体路径见阅读版`)
     lines.push(`- 接手方：${targetLabel}`)
     if (handoff && targets.includes('deepseek')) {
-      lines.push('已通知 DeepSeek 领队先阅读并整理下一步建议（只读准备，不会改动文件；等你的下一步指令再执行）。')
+      lines.push(targets.length === 1
+        ? '已交由 DeepSeek 领队只读阅读并判断下一步适合交接给哪个模型（避免多个模型同时阅读同一份长历史浪费时间；不会改动文件，等你的下一步指令再执行）。'
+        : '已通知 DeepSeek 领队先阅读并整理下一步建议（只读准备，不会改动文件；等你的下一步指令再执行）。')
     }
     if (handoff && targets.includes('gemini')) {
-      lines.push('已请 Gemini 并行独立阅读同一份上下文，重点补充多模态/长上下文观察和第二意见（只读准备，不会改文件）。')
+      lines.push(targets.length === 1
+        ? '已交由 Gemini 成员只读阅读并给出下一步建议（不会改动文件）。'
+        : '已请 Gemini 并行独立阅读同一份上下文，重点补充多模态/长上下文观察和第二意见（只读准备，不会改文件）。')
     }
     if (handoff && targets.includes('codex') && task !== null && task !== undefined) {
       const waiting = task.status === 'waiting_quota' ? '（Codex 当前额度受限，已排队等待续跑）' : ''
@@ -2105,17 +2464,21 @@ export class WorkgroupEngine {
       id,
       workerSessionId: this.state.room.workerSessionId ?? undefined,
     })
-    const legacyTarget = source === 'codex' ? 'deepseek' : 'codex'
+    // Default handoff strategy: route imported histories to the DeepSeek lead
+    // alone (`['deepseek']`) so the lead reads once and recommends which single
+    // model should take the next step, preventing two models from reading the
+    // same transcript simultaneously. Callers may still pass explicit `targets`.
+    const defaultTarget = 'deepseek'
     let targets
-    if (Array.isArray(args.targets)) {
+    if (Array.isArray(args.targets) && args.targets.length > 0) {
       const requested = args.targets.filter(item => item === 'deepseek' || item === 'codex' || item === 'gemini')
-      targets = ['deepseek', 'codex', 'gemini'].filter(target => requested.includes(target) && target !== source && (target !== 'gemini' || this.geminiConfigured))
-    } else if (handoff && this.geminiConfigured) {
-      targets = source === 'codex' ? ['deepseek', 'gemini'] : ['codex', 'gemini']
+      const geminiReady = this.geminiMember().configured
+      targets = ['deepseek', 'codex', 'gemini'].filter(target => requested.includes(target) && (target !== 'gemini' || geminiReady))
+      if (targets.length === 0) targets = [defaultTarget]
     } else {
-      targets = [legacyTarget]
+      targets = [defaultTarget]
     }
-    const target = targets[0] ?? legacyTarget
+    const target = targets[0] ?? defaultTarget
     const entry = {
       id: `ctx-${randomUUID()}`,
       source,
@@ -2153,13 +2516,15 @@ export class WorkgroupEngine {
           context: entry,
           contexts: this.state.contexts.filter(item => item.id !== entry.id),
           workspace,
+          geminiLine: this.geminiLine(),
           parallelGemini: targets.includes('gemini'),
         })
       }
       if (targets.includes('codex')) {
+        const sourceLabel = source === 'codex' ? 'Codex' : 'DeepSeek'
         task = this.createCodexTask({
           body: buildCodexHandoffBody({ context: entry, workspace }),
-          title: `阅读交接上下文：DeepSeek 对话「${entry.title}」`,
+          title: `阅读交接上下文：${sourceLabel} 对话「${entry.title}」`,
           source: 'handoff',
           round: 0,
           rootTaskId: null,
@@ -2185,7 +2550,7 @@ export class WorkgroupEngine {
       this.enqueueWorkerWake(prompt)
     }
     if (task !== null) this.schedulePump()
-    if (geminiHandoff) this.startGeminiHandoff(entry)
+    if (geminiHandoff) this.startGeminiHandoff(entry, { parallelLead: targets.includes('deepseek') })
     this.diag(`imported ${source} context ${entry.sourceId}: ${exported.title} (${exported.rawBytes} raw bytes) handoff=${String(handoff)} targets=${targets.join('+')}`)
     return this.publicState()
   }
@@ -2194,7 +2559,7 @@ export class WorkgroupEngine {
    * List the selectable models/reasoning levels for both workgroup AIs.
    * Model catalogs are read on demand, not on every room poll.
    */
-  async modelOptions() {
+  async modelOptions(args = {}) {
     const llm = this.ctx.get('llm')
     let lead = { models: [], providers: [], warnings: [] }
     if (llm === undefined) {
@@ -2239,6 +2604,54 @@ export class WorkgroupEngine {
       })
     }
     const codex = this.codexState(true)
+    if (!this.geminiKeyChecked) {
+      try {
+        const key = await this.resolveGeminiKey()
+        this.geminiApiKeyConfigured = key !== null
+        this.geminiKeyChecked = true
+      } catch { /* ignore */ }
+    }
+    await this.ensureAntigravityProbe(Boolean(args?.refresh), true)
+    this.syncGeminiConfiguredState()
+    const currentGeminiId = this.geminiModel()
+    const currentIsLocal = this.isLocalGeminiModel(currentGeminiId)
+    const geminiMemberState = this.geminiMember()
+    const localModels = this.localAntigravity.models.map(model => ({
+      id: model.id,
+      slug: model.slug,
+      name: model.name,
+      description: model.description ?? '',
+      provider: 'antigravity',
+      providerName: model.providerName ?? '本机 · Antigravity',
+      family: model.family ?? 'gemini',
+      badge: model.badge ?? '本机',
+      efforts: [],
+    }))
+    const apiModels = this.geminiModels.map(model => ({
+      id: model.id,
+      name: model.name,
+      description: model.description ?? '',
+      provider: 'gemini',
+      providerName: 'Gemini API',
+      family: 'gemini',
+      badge: 'API',
+      efforts: Array.isArray(model.efforts) ? model.efforts : [],
+    }))
+    const mergedGeminiModels = [...localModels, ...apiModels]
+    const geminiWarnings = []
+    if (currentIsLocal) {
+      if (!this.localAntigravity.available) {
+        geminiWarnings.push(this.localAntigravity.error || '当前选中的本机 Antigravity 模型不可用，请检查 Antigravity 登录状态或切回 Gemini API。')
+      } else if (!localModels.some(item => item.id === currentGeminiId) && typeof this.antigravityRequest !== 'function') {
+        geminiWarnings.push(`当前选中的本机模型 ${currentGeminiId} 不在 agy models 返回列表中，请重新选择可用模型。`)
+      }
+    } else if (!geminiMemberState.apiConfigured) {
+      if (this.localAntigravity.available) {
+        geminiWarnings.push('当前选中的是 Gemini API 模型且尚未配置 API Key；可直接切换到「本机 · Antigravity」分组使用 Google AI Pro 本机模型（无需密钥），或在下方填写 API Key。')
+      } else {
+        geminiWarnings.push('Gemini 尚未配置 API Key；请在模型卡片里设置，或登录本机 Antigravity 使用 Google AI Pro 模型。')
+      }
+    }
     return {
       generatedAt: nowMs(),
       lead: {
@@ -2257,15 +2670,23 @@ export class WorkgroupEngine {
         warnings: codex.warnings,
       },
       gemini: {
-        current: { model: this.geminiModel() },
-        configured: this.geminiConfigured,
-        models: this.geminiModels.map((model) => ({
-          id: model.id,
-          name: model.name,
-          description: model.description ?? '',
-          efforts: Array.isArray(model.efforts) ? model.efforts : [],
-        })),
-        warnings: this.geminiConfigured ? [] : ['Gemini 尚未配置 API Key；请在模型卡片里设置，或在 AI Studio 创建后写入 DSH 凭据。'],
+        current: {
+          model: currentGeminiId,
+          provider: currentIsLocal ? 'antigravity' : 'gemini',
+        },
+        configured: geminiMemberState.configured,
+        apiConfigured: geminiMemberState.apiConfigured,
+        local: {
+          available: this.localAntigravity.available,
+          executable: this.localAntigravity.executable,
+          version: this.localAntigravity.version,
+          models: localModels,
+          usage: this.localAntigravity.usage,
+          usageSummary: this.localAntigravity.usageSummary,
+          error: this.localAntigravity.error,
+        },
+        models: mergedGeminiModels,
+        warnings: geminiWarnings,
       },
     }
   }
@@ -2371,20 +2792,58 @@ export class WorkgroupEngine {
     return this.publicState()
   }
 
-  setGeminiModel(args = {}) {
+  async setGeminiModel(args = {}) {
     if (this.geminiActive > 0) {
       throw new WorkgroupError('workgroup/busy', 'Gemini 正在分析消息，请稍后再切换模型')
     }
-    const model = typeof args.model === 'string' ? args.model.trim() : ''
+    const model = typeof args.model === 'string' && args.model.trim() !== ''
+      ? args.model.trim()
+      : (typeof args.modelId === 'string' ? args.modelId.trim() : '')
     if (model === '') throw new WorkgroupError('workgroup/model-invalid', '缺少 Gemini 模型 ID')
+
+    if (model.startsWith(ANTIGRAVITY_MODEL_PREFIX)) {
+      if (!isAntigravityModelId(model)) {
+        throw new WorkgroupError('workgroup/model-invalid', `本机 Antigravity 模型 ID 不合法：${model}`)
+      }
+      if (!this.localAntigravity.available || !this.localAntigravity.models.some(item => item.id === model)) {
+        await this.ensureAntigravityProbe(true, false)
+      }
+      if (!this.localAntigravity.available && typeof this.antigravityRequest !== 'function') {
+        throw new WorkgroupError(
+          'workgroup/model-unavailable',
+          this.localAntigravity.error || `本机 Antigravity 不可用，无法切换到 ${model}`,
+        )
+      }
+      let known = this.localAntigravity.models.find(item => item.id === model)
+      if (known === undefined && typeof this.antigravityRequest === 'function' && this.localAntigravity.models.length === 0) {
+        known = { id: model, name: model.slice(ANTIGRAVITY_MODEL_PREFIX.length) }
+      }
+      if (known === undefined) {
+        throw new WorkgroupError('workgroup/model-unavailable', `本机 Antigravity 模型不可用：${model}`)
+      }
+      this.state.settings.geminiModel = known.id
+      this.state.settings.antigravityMigrated = true
+      this.geminiError = null
+      this.syncGeminiConfiguredState()
+      this.addSystemStatus(`Gemini 成员模型已切换：${known.name}（${known.id} · 本机 Antigravity / Google AI Pro 只读模式）`)
+      this.bump()
+      this.persistNow()
+      this.diag(`gemini local model selected: ${known.id}`)
+      return this.publicState()
+    }
+
+    if (model.includes(':')) {
+      throw new WorkgroupError('workgroup/model-unavailable', `未识别的 Gemini 模型前缀：${model}`)
+    }
     const known = this.geminiModels.find(item => item.id === model)
     if (known === undefined) throw new WorkgroupError('workgroup/model-unavailable', `Gemini 模型不可用：${model}`)
     this.state.settings.geminiModel = known.id
     this.geminiError = null
-    this.addSystemStatus(`Gemini 模型已切换：${known.name}（${known.id}）`)
+    this.syncGeminiConfiguredState()
+    this.addSystemStatus(`Gemini 模型已切换：${known.name}（${known.id} · Gemini API）`)
     this.bump()
     this.persistNow()
-    this.diag(`gemini model selected: ${known.id}`)
+    this.diag(`gemini api model selected: ${known.id}`)
     return this.publicState()
   }
 
@@ -2392,7 +2851,7 @@ export class WorkgroupEngine {
     const target = args.target
     if (target === 'lead' || target === 'deepseek') return this.setLeadModel(args)
     if (target === 'codex') return this.setCodexModel(args)
-    if (target === 'gemini') return this.setGeminiModel(args)
+    if (target === 'gemini') return await this.setGeminiModel(args)
     throw new WorkgroupError('workgroup/model-target', '未知的模型切换目标')
   }
 
@@ -2414,6 +2873,9 @@ export class WorkgroupEngine {
           this.cancelTask(task.id)
         }
       }
+    }
+    if (this.activeGeminiRun !== null && this.activeGeminiRun.sourceMessageId === id) {
+      try { this.activeGeminiRun.controller.abort() } catch { /* ignore */ }
     }
     const now = nowMs()
     const via = message.meta && typeof message.meta.via === 'string' ? message.meta.via : null
@@ -2972,6 +3434,7 @@ export class WorkgroupEngine {
         },
         gemini: {
           model: this.geminiModel(),
+          provider: this.isLocalGeminiModel() ? 'antigravity' : 'gemini',
           explicit: true,
         },
       },
@@ -3052,7 +3515,10 @@ export class WorkgroupEngine {
     lines.push(`工作目录：${state.room.workspace}`)
     lines.push(`DeepSeek 领队：${deepseek.status}${deepseek.error ? `（${deepseek.error}）` : ''}，队列 ${deepseek.queued}，模型 ${deepseek.provider}/${deepseek.model}${deepseek.reasoningEffort ? `（思考强度 ${effortLabel(deepseek.reasoningEffort)}）` : ''}`)
     lines.push(`Codex：${codex.status}${codex.activeTaskId ? `，正在处理 ${codex.activeTaskId}` : ''}，等待/排队 ${codex.queued}${state.quota.limited ? `，额度预计 ${state.quota.resetLabel} 恢复` : ''}${codex.model ? `，模型 ${codex.model}${codex.reasoningEffort ? `（${effortLabel(codex.reasoningEffort)}）` : ''}` : ''}`)
-    lines.push(`Gemini：${gemini.status}${gemini.configured ? '' : '（未配置 API Key）'}${gemini.queued > 0 ? `，排队 ${gemini.queued}` : ''}，模型 ${gemini.model}${gemini.error ? `（${clip(String(gemini.error), 240)}）` : ''}`)
+    const geminiBackendDesc = gemini.provider === 'antigravity'
+      ? `本机 Antigravity${gemini.localVersion ? ` v${gemini.localVersion}` : ''}${gemini.configured ? '' : '（不可用）'}`
+      : `Gemini API${gemini.configured ? '' : '（未配置 API Key）'}`
+    lines.push(`Gemini 成员：${gemini.status}（${geminiBackendDesc}）${gemini.queued > 0 ? `，排队 ${gemini.queued}` : ''}，模型 ${gemini.modelName || gemini.model}${gemini.localUsageSummary && gemini.provider === 'antigravity' ? `，额度 [${gemini.localUsageSummary}]` : ''}${gemini.error ? `（${clip(String(gemini.error), 240)}）` : ''}`)
     if (codex.executableError) lines.push(`Codex 程序：${codex.executableError}`)
     else if (codex.executable) lines.push(`Codex 程序：${codex.executable}`)
     if (state.runtime.workerTools.length > 0) lines.push(`领队可见工具：${state.runtime.workerTools.join(', ')}`)
@@ -3108,6 +3574,8 @@ export class WorkgroupEngine {
         return this.updateSettings(args)
       case 'cancelTask':
         return this.cancelTask(args.taskId)
+      case 'cancelGemini':
+        return this.cancelGemini()
       case 'retryTask':
         return this.retryTask(args.taskId)
       case 'contextSources':

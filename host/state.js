@@ -53,12 +53,14 @@ export function createDefaultState({ workspace, roomName, workerPreset }) {
       autoReview: true,
       codexSandbox: 'workspace-write',
       codexExecutable: '',
+      antigravityExecutable: '',
       leadProvider: '',
       leadModel: '',
       leadReasoningEffort: '',
       codexModel: '',
       codexReasoningEffort: '',
       geminiModel: 'gemini-3.5-flash',
+      antigravityMigrated: false,
       quotaRetryFallbackMs: 30 * 60_000,
       codexTimeoutMs: DEFAULT_CODEX_TIMEOUT_MS,
       codexIdleTimeoutMs: DEFAULT_CODEX_IDLE_TIMEOUT_MS,
@@ -117,10 +119,12 @@ export function normalizeState(state, defaults) {
     ? state.settings.codexSandbox
     : settings.codexSandbox
   state.settings.codexExecutable = typeof state.settings.codexExecutable === 'string' ? state.settings.codexExecutable : ''
+  state.settings.antigravityExecutable = typeof state.settings.antigravityExecutable === 'string' ? state.settings.antigravityExecutable.trim() : ''
   for (const field of ['leadProvider', 'leadModel', 'leadReasoningEffort', 'codexModel', 'codexReasoningEffort', 'geminiModel']) {
     state.settings[field] = typeof state.settings[field] === 'string' ? state.settings[field].trim() : ''
   }
   if (state.settings.geminiModel === '') state.settings.geminiModel = settings.geminiModel
+  state.settings.antigravityMigrated = state.settings.antigravityMigrated === true
   state.settings.quotaRetryFallbackMs = Number.isFinite(state.settings.quotaRetryFallbackMs) && state.settings.quotaRetryFallbackMs >= 60_000
     ? state.settings.quotaRetryFallbackMs
     : settings.quotaRetryFallbackMs

@@ -64,9 +64,10 @@ flowchart LR
 
 | 文件 | 职责 |
 | --- | --- |
-| `index.js` | 插件入口；注册 17 个 RPC 路由和 2 个上传/资源 HTTP 路由（`/api/workgroup/upload`、`/api/workgroup/asset`）；向符合条件的 Agent 附加桥接工具；监听 `agent/created`、`agent/disposed` 并周期扫描；启动/释放 engine |
-| `client.js` | React（通过 DSH 的 `react` 运行时）界面：侧栏布局、消息 markdown、过程展开、任务操作、模型卡片、导入卡片、设置、中英文词条和样式 |
-| `host/engine.js` | 核心状态机：房间消息、领队会话、Codex 队列、自动审查、额度、模型切换、上下文导入、RPC 分发、状态读写 |
+| `index.js` | 插件入口；注册 18 个 RPC 路由（含 `cancelGemini`）和 2 个上传/资源 HTTP 路由（`/api/workgroup/upload`、`/api/workgroup/asset`）；向符合条件的 Agent 附加桥接工具；监听 `agent/created`、`agent/disposed` 并周期扫描；启动/释放 engine |
+| `client.js` | React（通过 DSH 的 `react` 运行时）界面：侧栏布局、消息 markdown、过程与中文思维链展开、任务操作、模型双后端分组与本机额度卡片、导入交接目标选择、设置、中英文词条和样式 |
+| `host/engine.js` | 核心状态机：房间消息、领队单模型分流、Codex 队列与防重复派单、Gemini 双后端调度（`agy:*` 本机 Antigravity 与 Gemini API）、自动审查、额度、模型切换、上下文导入、RPC 分发、状态读写 |
+| `host/antigravity.js` | 本机 Antigravity (`agy`) 运行器：CLI 自动探测、`agy models`/`agy usage` 解析、每次运行独立的临时只读 `permissions.deny` 文件与 `--sandbox`、`stream-json` stdin/stdout 流式解析、`<thinking>` 中文思维链分离、超时/取消与进程树清理 |
 | `host/codex.js` | 定位 Codex CLI；`codex exec --json` 参数和进程管理；解析 JSONL 进度、最终文本、错误和额度；**活动感知超时**（硬上限 + 无输出看门狗）/中止/进程树清理 |
 | `host/gemini.js` | 直接 Gemini API 客户端：模型清单、curl 传输（Key/代理只在临时 config 文件）、内联图片/视频/音频/PDF、文本附件、18MiB 媒体/20MiB 请求体限制、错误映射与超时/中止 |
 | `host/uploads.js` | 附件分类（image/video/audio/pdf/text/file）、安全文件名、工作区 `.workgroup/uploads/` 流式暂存、路径校验、展示安全 Content-Type |
@@ -130,12 +131,12 @@ sequenceDiagram
     end
 ```
 
-### 路由规则
+### 路由规则（领队统一单模型分流）
 
 - 只出现 `@codex`：直接创建 `source: user` 的 Codex 任务，不先唤醒领队；完成后（若自动审查开启）再唤醒领队审查。
-- 只出现 `@gemini`：直接交给 Gemini；清掉 `@gemini` 后作为问题文本；附件一并交给 Gemini；不唤醒领队。
-- 没有点名且带图片/视频/音频/PDF 附件（且 Gemini 已配置）：直接交给 Gemini；否则交给领队。
-- 只出现 `@deepseek` / `@lead`，或同时点名多个成员（含 `@deepseek`）：唤醒领队，提示中包含原消息、工作目录、额度状态、任务摘要、已导入上下文和附件路径/ID；由领队自己处理、派 Codex 或调用 `workgroup_ask_gemini`。
+- 只出现 `@gemini`：直接交给当前选中的 Gemini 成员模型（`agy:*` 走本机 Antigravity 只读运行器，其余走 Gemini API）；不唤醒领队。
+- 没有点名（包括附带图片/视频/音频/PDF/文件的消息）、只出现 `@deepseek` / `@lead`，或同时点名多个成员：统一唤醒领队（注入实时 `Codex 状态` 与 `Gemini 成员状态`），由领队判断并选定唯一最合适的模型处理（自己完成、调用 `workgroup_dispatch_codex` 或调用 `workgroup_ask_gemini`），避免两个模型同时干同一件任务。仅当领队自身处于错误离线状态且消息带媒体附件时，才降级直达已就绪的 Gemini 成员。
+- 历史对话导入（`importContext`）：默认仅唤醒 DeepSeek 领队（`targets: ['deepseek']`）做只读阅读并推荐下一步交接对象，避免多个模型同时重复阅读同一份长历史；调用方仍可通过 `targets` 显式指定 `codex` 或 `gemini`。
 - 消息中的 `[WG_INTERNAL kind=...]` 是由系统附加在领队消息末尾的内部标记，解析时取最后一个，用户输入无法覆盖。
 
 ### 三模型分工与 Gemini 成员

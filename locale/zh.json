@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Codex 工作组",
-    "description": "在 DSH 左侧栏打开「工作组」，与 Codex、Gemini 组成三 AI 工作群：类似侧边栏的多会话选择（新建/切换/重命名/删除，Codex 后台任务继续）、DeepSeek/Codex/Gemini 实时思维链；DeepSeek 领队拆解任务、自动审查并调度 Codex；Codex 执行复杂本地编码任务，额度受限时排队并在恢复后继续；Gemini 负责图片/视频/PDF/长文档、资料研究和独立第二意见。支持 DeepSeek 持续工作模式（Codex 保持 Max，多段任务连续推进）、拖拽文件/图片/视频、三 AI 历史交接。右侧可切换三边模型并设置 Gemini API Key。需要本机 Codex Desktop 与 Gemini API Key；Codex 任务串行。"
+    "description": "在 DSH 左侧栏打开「工作组」，与本机 Codex、Gemini（支持本机 Antigravity Google AI Pro 模型含 Gemini 4 / Orchestrator / Claude 5.5，以及 Gemini API）组成三 AI 工作群：由 DeepSeek 领队统一判断任务归属并精准交接给单一最合适的模型（避免两个模型同时干同一件任务浪费时间），支持多会话、三方实时中文思维链、Codex 自动审查与额度恢复续跑、持续工作模式、拖拽附件与只读历史对话交接。"
   }
 }

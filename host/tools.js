@@ -12,13 +12,13 @@ function textOutput() {
 }
 
 /**
- * Scoped to the room lead only.  The lead uses this to hand a self-contained
+ * Scoped to the room lead only. The lead uses this to hand a self-contained
  * task to Codex and returns to the chat immediately.
  */
 export function createDispatchTool(engine) {
   return {
     name: 'workgroup_dispatch_codex',
-    description: '把一项完整、自包含的任务交给本机 Codex 在工作区里执行。Codex 完成后系统会自动唤醒你审查；调用后立即返回，不要等待。只把需要深度编码、多文件改动或长链路推理的任务交给它，简单任务先自己处理。',
+    description: '把一项完整、自包含的工程任务交接给本机 Codex 在工作区里执行。Codex 完成后系统会自动唤醒你审查；调用后立即返回，不要等待。只把需要多文件编码、重构、跑命令/测试验证或长链路推理的任务交给它；小任务请直接自己完成。注意：同一项任务绝不要既派给 Codex 又同时调用 workgroup_ask_gemini 或自己重复修改，避免两个模型同时干同一件事浪费时间。',
     parameters: {
       type: 'object',
       properties: {
@@ -42,20 +42,20 @@ export function createDispatchTool(engine) {
 }
 
 /**
- * Scoped to the room lead only. Ask Gemini for multimodal / long-context /
- * second-opinion analysis; the answer is posted to the group and returned to
- * the lead as a tool result so it can continue with Codex or respond.
+ * Scoped to the room lead only. Ask Gemini (local Antigravity Google AI Pro
+ * models including Gemini 4 / Claude 5.5, or Gemini API) for multimodal /
+ * long-context / second-opinion analysis.
  */
 export function createAskGeminiTool(engine) {
   return {
     name: 'workgroup_ask_gemini',
-    description: '请 Gemini 成员分析问题并返回结论；回复会同时发到工作组群聊。适合图片/视频/PDF/长文档、跨材料研究、需要独立第二意见或交叉复核的场景；如需分析用户随消息附带的附件，可传 attachmentIds（不传则默认使用最近一条带附件的用户消息）。不要用它执行改文件或跑测试。',
+    description: '把多模态、长上下文或架构/方案独立复核任务交接给 Gemini 成员（支持本机 Antigravity 的 Gemini 4 / Claude 5.5 等 Google AI Pro 模型，或 Gemini API）并返回结论；它的完整回复会同时直接发到工作组群聊。适合图片/视频/音频/PDF/长文档分析、跨材料研究或深度第二意见；如需分析用户附件可传 attachmentIds（不传默认使用最近一条带附件的用户消息）。不要用它执行改文件或跑测试；收到它的返回结论后请只做简短决策衔接，不要在群里把它的分析重复抄写一遍，也不要让它和 Codex 同时干同一件任务。',
     parameters: {
       type: 'object',
       properties: {
         question: {
           type: 'string',
-          description: '给 Gemini 的具体问题；写清要分析的材料、关注点和希望它核查的风险。',
+          description: '交接给 Gemini 成员的具体问题；写清要分析的材料、关注点和希望核查的风险。',
         },
         attachmentIds: {
           type: 'array',
@@ -72,7 +72,7 @@ export function createAskGeminiTool(engine) {
         question: args.question,
         attachmentIds: Array.isArray(args.attachmentIds) ? args.attachmentIds : undefined,
       })
-      return result.text
+      return `【Gemini 成员完整答复已直接发布到工作组群聊；请勿重复复述以下正文，仅做必要的简短决策衔接或下一步安排】\n\n${result.text}`
     },
   }
 }
@@ -81,7 +81,7 @@ export function createAskGeminiTool(engine) {
 export function createRoomSendTool(engine) {
   return {
     name: 'workgroup_send',
-    description: '把一条消息或任务发送到「Codex 工作组」聊天窗口，由 DeepSeek 领队、本机 Codex 和 Gemini 协作处理。消息里写 @codex 可直接指定 Codex，写 @gemini 可直接指定 Gemini，写 @deepseek 可直接指定 DeepSeek 领队；不写则由领队判断。该工具立即返回，后台任务结果会出现在工作组窗口里。',
+    description: '把一条消息或任务发送到「Codex 工作组」聊天窗口，由 DeepSeek 领队、本机 Codex 和 Gemini 成员（支持本机 Antigravity 与 Gemini API）协作处理。写 @codex 可直达 Codex，写 @gemini 可直达 Gemini，不写或写 @deepseek 则统一由领队判断交接给最合适的一个模型处理。该工具立即返回，后台结果会出现在工作组窗口里。',
     parameters: {
       type: 'object',
       properties: {
@@ -108,7 +108,7 @@ export function createRoomSendTool(engine) {
 export function createRoomInspectTool(engine) {
   return {
     name: 'workgroup_inspect',
-    description: '查看「Codex 工作组」的当前状态：成员、Codex 额度、任务队列和最近消息。不会唤醒任何 AI，也不会修改任务。',
+    description: '查看「Codex 工作组」的当前状态：成员（含本机 Antigravity / Gemini 状态）、Codex 额度、任务队列和最近消息。不会唤醒任何 AI，也不会修改任务。',
     parameters: {
       type: 'object',
       properties: {
@@ -130,14 +130,15 @@ export function createRoomInspectTool(engine) {
 export function createRoomControlTool(engine) {
   return {
     name: 'workgroup_control',
-    description: '维护「Codex 工作组」的本地设置和任务：设置 Codex 程序路径、切换自动审查/自动续跑/沙箱/任务超时/持续工作模式、更换工作目录、取消或重试任务；也可以列出/导入 Codex 或 DeepSeek 历史对话作为只读交接上下文，以及查看/切换 DeepSeek 领队、Codex 与 Gemini 的模型和思考强度（支持 GPT-6.3-Astra 的持续思考 persistent）。只影响本机工作组；导入时 handoff 会同时唤醒除上下文所属方之外的另外两个 AI（按分工只读阅读，Gemini 提供独立第二意见，不唤醒上下文所属方）。',
+    description: '维护「Codex 工作组」的本地设置和任务：设置 Codex / 本机 Antigravity (agy) 程序路径、切换自动审查/自动续跑/沙箱/任务超时/持续工作模式、更换工作目录、取消或重试任务（含取消正在运行的 Gemini 分析）；也可以列出/导入 Codex 或 DeepSeek 历史对话（默认交由 DeepSeek 领队统一阅读并判断下一步交接给哪个模型，避免多模型重复阅读），以及查看/切换 DeepSeek 领队、Codex 与 Gemini（含本机 Antigravity Google AI Pro 模型 `agy:*` 与 Gemini API 模型）的模型和思考强度。',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
           enum: [
-            'set_codex_executable', 'set_settings', 'set_workspace', 'cancel_task', 'retry_task', 'clear_quota',
+            'set_codex_executable', 'set_antigravity_executable', 'set_settings', 'set_workspace',
+            'cancel_task', 'cancel_gemini', 'retry_task', 'clear_quota',
             'list_context_sources', 'import_context',
             'list_model_options', 'set_model',
           ],
@@ -146,6 +147,10 @@ export function createRoomControlTool(engine) {
         codexExecutable: {
           type: 'string',
           description: 'set_codex_executable 时使用：Codex CLI 可执行文件的绝对路径；空字符串表示恢复自动发现。',
+        },
+        antigravityExecutable: {
+          type: 'string',
+          description: 'set_antigravity_executable 时使用：本机 Antigravity CLI (agy.exe) 的绝对路径；空字符串表示恢复自动发现。',
         },
         autoReview: {
           type: 'boolean',
@@ -174,7 +179,7 @@ export function createRoomControlTool(engine) {
         },
         continuousMinMs: {
           type: 'number',
-          description: 'set_settings 时可选：持续工作模式的最低目标时长（毫秒；10 分钟到 24 小时；默认 90 分钟）。只要总目标未完成且额度正常，领队会继续推进到至少该时长。',
+          description: 'set_settings 时可选：持续工作模式的最低目标时长（毫秒；10 分钟到 24 小时；默认 90 分钟）。',
         },
         continuousMaxMs: {
           type: 'number',
@@ -191,7 +196,7 @@ export function createRoomControlTool(engine) {
         contextSource: {
           type: 'string',
           enum: ['codex', 'deepseek'],
-          description: 'list_context_sources / import_context 时使用：历史对话来源。Codex 历史会同时交给 DeepSeek 领队和 Gemini；DeepSeek 历史会同时交给 Codex 和 Gemini（只读准备）。',
+          description: 'list_context_sources / import_context 时使用：历史对话来源。默认导入后由 DeepSeek 领队只读阅读并判断下一步交接对象。',
         },
         contextId: {
           type: 'string',
@@ -199,12 +204,17 @@ export function createRoomControlTool(engine) {
         },
         handoff: {
           type: 'boolean',
-          description: 'import_context 时可选：是否在导入后立即让另外两个 AI 只读阅读并整理下一步，默认 true；false 表示只写入工作区。',
+          description: 'import_context 时可选：是否在导入后立即触发只读阅读准备，默认 true；false 表示只写入工作区。',
+        },
+        contextTargets: {
+          type: 'array',
+          items: { type: 'string', enum: ['deepseek', 'codex', 'gemini'] },
+          description: 'import_context 时可选：显式指定接手阅读的成员（默认只交给 ["deepseek"] 领队统一判断，避免多模型重复阅读）。',
         },
         modelTarget: {
           type: 'string',
           enum: ['lead', 'codex', 'gemini'],
-          description: 'set_model 时使用：lead 表示 DeepSeek 领队，codex 表示 Codex 任务模型，gemini 表示 Gemini 模型。',
+          description: 'set_model 时使用：lead 表示 DeepSeek 领队，codex 表示 Codex 任务模型，gemini 表示 Gemini / 本机 Antigravity 模型。',
         },
         modelProvider: {
           type: 'string',
@@ -212,7 +222,7 @@ export function createRoomControlTool(engine) {
         },
         modelId: {
           type: 'string',
-          description: 'set_model 时使用：模型 ID（来自 list_model_options）。',
+          description: 'set_model 时使用：模型 ID（来自 list_model_options；本机 Antigravity 模型带 agy: 前缀，如 agy:gemini-4-neon-high）。',
         },
         reasoningEffort: {
           type: 'string',
@@ -230,6 +240,12 @@ export function createRoomControlTool(engine) {
           engine.updateSettings({ codexExecutable: args.codexExecutable })
           await engine.resolveExecutable(true).catch(() => {})
           return `Codex 程序路径已更新。\n\n${engine.describe(3)}`
+        }
+        case 'set_antigravity_executable': {
+          if (typeof args.antigravityExecutable !== 'string') throw new Error('set_antigravity_executable 需要 antigravityExecutable 字符串')
+          engine.updateSettings({ antigravityExecutable: args.antigravityExecutable })
+          await engine.refreshGeminiAvailability({ forceLocal: true }).catch(() => {})
+          return `本机 Antigravity (agy) 程序路径已更新。\n\n${engine.describe(3)}`
         }
         case 'set_settings': {
           engine.updateSettings({
@@ -251,6 +267,9 @@ export function createRoomControlTool(engine) {
         case 'cancel_task':
           engine.cancelTask(args.taskId)
           return `取消请求已处理。\n\n${engine.describe(3)}`
+        case 'cancel_gemini':
+          engine.cancelGemini()
+          return `Gemini 分析取消请求已处理。\n\n${engine.describe(3)}`
         case 'retry_task':
           engine.retryTask(args.taskId)
           return `重试请求已处理。\n\n${engine.describe(3)}`
@@ -284,6 +303,7 @@ export function createRoomControlTool(engine) {
             source: args.contextSource,
             id: args.contextId,
             handoff: args.handoff !== false,
+            ...(Array.isArray(args.contextTargets) ? { targets: args.contextTargets } : {}),
           })
           const latest = Array.isArray(state.contexts) && state.contexts.length > 0 ? state.contexts[state.contexts.length - 1] : null
           const targetLabels = { deepseek: 'DeepSeek 领队', codex: 'Codex', gemini: 'Gemini' }
@@ -313,9 +333,14 @@ export function createRoomControlTool(engine) {
           if (codex.warnings.length > 0) lines.push(`  提示：${codex.warnings.join('；')}`)
           lines.push('')
           const gemini = options.gemini
-          lines.push(`Gemini 当前：${gemini.current.model}（${gemini.configured ? '已配置 API Key' : '未配置 API Key'}）`)
+          const backendNote = gemini.current.provider === 'antigravity'
+            ? `本机 Antigravity${gemini.local?.available ? ' 已就绪' : ' 不可用'}`
+            : (gemini.apiConfigured ? '已配置 API Key' : '未配置 API Key')
+          lines.push(`Gemini 成员当前：${gemini.current.model}（${backendNote}）`)
+          if (gemini.local?.usageSummary) lines.push(`  本机额度：${gemini.local.usageSummary}`)
           for (const item of gemini.models) {
-            lines.push(`- ${item.id} — ${item.name}${item.description ? `（${item.description}）` : ''}`)
+            const tag = item.provider === 'antigravity' ? '[本机 Antigravity] ' : '[Gemini API] '
+            lines.push(`- ${tag}${item.id} — ${item.name}${item.description ? `（${item.description}）` : ''}`)
           }
           if (gemini.warnings.length > 0) lines.push(`  提示：${gemini.warnings.join('；')}`)
           return lines.join('\n')

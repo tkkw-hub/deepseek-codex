@@ -1,11 +1,11 @@
 # Codex 工作组
 
-> 在 DeepSeek Harness（DSH）里，把 **DeepSeek 领队**、本机 **Codex CLI** 和 **Gemini** 放进同一个工作群聊窗口：领队负责拆解、分流、小任务和审查，Codex 负责需要深度编码、多文件改动或长链路推理的本地任务，Gemini 负责图片/视频/PDF/长文档分析与独立第二意见。
+> 在 DeepSeek Harness（DSH）里，把 **DeepSeek 领队**、本机 **Codex CLI** 和 **Gemini（支持本机 Antigravity 的 Google AI Pro 模型含 Gemini 4 / Orchestrator / Claude 5.5，以及直连 Gemini API）** 放进同一个工作群聊窗口：由 DeepSeek 领队统一判断并把任务精准交接给唯一最合适的模型（避免两个模型同时干同一件任务浪费时间），Codex 负责深度编码与本地测试验证，Gemini 成员负责只读多模态/长上下文分析与架构第二意见，并全程呈现**中文思维链**。
 
-> **English overview:** Codex Workgroup is an unofficial DeepSeek Harness plugin that puts a DeepSeek lead, the local OpenAI Codex CLI worker, and Gemini (Google AI Studio API) in one sidebar room. It provides lead triage, a serial Codex queue, automatic review, quota-aware resume, three-model division of labor, Gemini multimodal/long-context analysis, drag-and-drop attachments, read-only historical-conversation handoff to both non-source AIs, and per-AI model switching (including GPT-6.3-Astra `persistent`).
+> **English overview:** Codex Workgroup is an unofficial DeepSeek Harness plugin that puts a DeepSeek lead, the local OpenAI Codex CLI worker, and Gemini (supporting local Antigravity Google AI Pro models including Gemini 4, Orchestrator, and Claude 5.5, plus Google AI Studio API) in one sidebar room. The DeepSeek lead triages work to the single best-suited model to prevent duplicate execution, with serial Codex execution, auto-review, quota-aware resume, live Chinese thinking traces, attachments, and read-only historical-conversation handoff.
 
-- **当前版本**：`0.5.0`（早期公开版本，行为与接口可能随 DSH 更新调整）
-- **验证环境**：Windows 11、DSH `0.3.0-rc.2`、Codex Desktop 26.x
+- **当前版本**：`0.6.0`（早期公开版本，行为与接口可能随 DSH 更新调整）
+- **验证环境**：Windows 11、DSH `0.3.0-rc.2`、Codex Desktop 26.x、Antigravity Desktop `2.43.1`（`agy` `1.6.4`）
 - **GitHub 仓库**：[tkkw-hub/deepseek-codex](https://github.com/tkkw-hub/deepseek-codex)
 - **许可证**：MIT（见 [LICENSE](LICENSE)）
 - **性质**：社区非官方插件，与 OpenAI、DeepSeek、Google 没有隶属或背书关系
@@ -14,7 +14,8 @@
 
 - **领队先判断**：信息查询、总结、文案、单文件小改、简单脚本、检查数据、拆解需求等小任务由 DeepSeek 领队直接用工具完成，不消耗 Codex 的限时额度。
 - **Codex 做重活**：多文件修改、需要真实运行验证的修复、长链路编码任务交给本机 Codex；它在本地工作区里运行，能看到真实文件和测试结果。
-- **Gemini 补多模态和长上下文**：图片、视频、音频、PDF、超长文档、跨材料研究和独立第二意见交给 Gemini；它直接调用 Google AI Studio 的 Gemini API，不占用 Codex 的限时额度。
+- **Gemini 双后端（本机 Antigravity + Gemini API）**：支持直接使用本机已登录 Antigravity 的 **Google AI Pro** 模型（`agy:gemini-4-neon-*`、`carbon`、`helium`、`hydrogen`、`orchestrator` 及 `claude-opus-5-5-*` / `claude-sonnet-5-5-*`），严格运行在只读沙箱与临时 `deny` 规则下，无需配置 `GEMINI_API_KEY`；同时也保留直连 Google AI Studio Gemini API 的全部模型，可随时切换（不静默回退）。
+- **领队单模型分流（拒绝重复干活）**：无点名消息（含图片/文件）与导入历史对话均默认交由 DeepSeek 领队统一判断并交接给单一最合适的模型，避免两个模型同时干同一件任务浪费时间与额度。
 - **自动闭环**：Codex 完成后，结果自动贴回群聊并唤醒领队审查；领队可以核对文件、运行测试、派修复任务或接手小任务。
 - **持续工作模式**：Codex 保持 **Max** 思考强度；DeepSeek 领队负责判断下一步并自动派发下一段任务，把一个大目标拆成多段可验收的 Max 任务连续推进，默认至少 1.5 小时、单次上限 4 小时（额度不足除外），达到类似 persistent 的长跑效果。
 - **可交接上下文**：可以把原有 Codex 或 DeepSeek 对话导出到工作区；开启交接时，会**同时激活除上下文所属方之外的另外两个 AI** 只读阅读并给出结论。
@@ -74,7 +75,7 @@ flowchart TD
 | DeepSeek Harness | 支持插件 bundle 的 DSH 桌面版；`package.json` 声明 `engines.dsh: "^0.3.0-rc.2"`，在 `0.3.0-rc.2` 上开发和验证 |
 | 操作系统 | 主要在 Windows 10/11 验证。macOS/Linux 只有部分回退逻辑（例如 `codex` on PATH），尚未实测 |
 | Codex | 已安装并登录的 OpenAI Codex Desktop，或其本地 Codex CLI；Windows 下会自动查找 MSIX 内置的 `codex.exe`，也可用 `CODEX_CLI_PATH` 指定 |
-| Gemini | Google AI Studio 的 Gemini API Key（免费层级可用 `gemini-3.5-flash`；`gemini-4-*` 等前沿模型需要付费 API Key / AI Pro API credits）。网络需要能访问 `generativelanguage.googleapis.com`；插件会优先使用系统代理 |
+| Gemini | **方式一（推荐）**：本机安装并登录 Antigravity Desktop（带 `agy` CLI，使用 Google AI Pro 额度，支持 Gemini 4 / Orchestrator / Claude 5.5，无需 API Key）；**方式二**：Google AI Studio 的 Gemini API Key（需网络/系统代理访问 `generativelanguage.googleapis.com`） |
 | DSH 模型 | 领队需要一个可用的 DSH 模型路由（如 `deepseek-account`）；如果要把领队切到 GPT-6 Astra，需要 DSH 的 `openai-codex` 路由已配置 |
 | 运行时 | 无需额外 npm 依赖、无需构建。DSH 自带 Node.js 运行时 |
 
@@ -371,7 +372,8 @@ codex-workgroup/
 ├─ index.js                 # Host 插件入口：RPC、桥接工具、生命周期
 ├─ client.js                # DSH Web 客户端：侧栏、群聊、模型卡片、导入卡片、样式与 i18n
 ├─ host/
-│  ├─ engine.js             # 房间状态机、领队/Codex 队列、自动审查、RPC 处理
+│  ├─ engine.js             # 房间状态机、领队单模型分流、Codex/Gemini 队列、自动审查、RPC 处理
+│  ├─ antigravity.js        # 本机 Antigravity (`agy`) 探测、模型/额度解析、临时只读 deny 沙箱与中文思维链流式解析
 │  ├─ codex.js              # Codex CLI 发现、进程运行、JSONL 解析与输出
 │  ├─ gemini.js             # Gemini API 客户端：模型目录、内联媒体、代理、curl 传输与错误处理
 │  ├─ contexts.js           # Codex/DSH 历史列表、阅读版/原始记录导出、图片复制
@@ -423,9 +425,10 @@ npm test
 - 多会话：新建/切换/隔离/重命名/删除、领队/Gemini 忙时拒绝切换、后台 Codex 任务归属原会话与切回时补审查；
 - 实时思维链：DeepSeek 流式 reasoning/text/工具与消息 `meta.thinking`、Codex commentary/进度与消息思维链、Gemini 流式 thought/text 与思考摘要；
 - Codex 模型目录/配置解析、DSH 模型目录与领队/Codex 模型切换校验；
-- 消息撤回：内容清除与归属校验、排队中的 `@codex` 任务取消、运行中任务拒绝撤回、未送达领队唤醒跳过。
+- 消息撤回：内容清除与归属校验、排队中的 `@codex` 任务取消、运行中任务拒绝撤回、未送达领队唤醒跳过、运行中 `@gemini` 子进程即时 `abort`；
+- 本机 Antigravity (`agy`)：模型与额度文本解析、只读 `deny` 规则与 CLI 参数断言、敏感目录屏蔽、500k+ 大上下文 stdin 传输、中文 `<thinking>` 流式分离器、双后端无静默回退与客户端中英文词典 269/269 对齐。
 
-测试不会触碰真实的 Codex 配额、Gemini API 或你的历史对话（Gemini 调用在测试中被 fake 替换）。`tests/fixtures/fake-codex.cs` 是一个可选的 .NET 假 Codex，用于手工端到端验证额度恢复与自动审查。当前测试覆盖 37 个场景。
+测试不会触碰真实的 Codex 配额、本机 Antigravity 登录、Gemini API 或你的历史对话（本机 `agy` 与 Gemini API 在测试中均由离线 fake 替换）。`tests/fixtures/fake-codex.cs` 是一个可选的 .NET 假 Codex，用于手工端到端验证额度恢复与自动审查。当前测试覆盖 43 个场景。
 
 本地安装、调试日志、插件重载和发布清单见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
 

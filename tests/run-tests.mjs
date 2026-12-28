@@ -11,8 +11,12 @@ import { EventEmitter } from 'node:events'
 import { PassThrough, Readable } from 'node:stream'
 
 import { detectQuotaLimit, quotaResumeAt } from '../host/quota.js'
-import { runCodex } from '../host/codex.js'
+import { formatCodexDuration, runCodex } from '../host/codex.js'
 import { WorkgroupEngine } from '../host/engine.js'
+import {
+  DEFAULT_CODEX_IDLE_TIMEOUT_MS, DEFAULT_CODEX_TIMEOUT_MS, STATE_VERSION,
+  createDefaultState, normalizeState,
+} from '../host/state.js'
 import {
   handoffSafeCodexEffort, listDshModelOptions, parseCodexConfigText, readCodexCatalog,
   resolveCodexState, validateCodexSelection,
@@ -245,6 +249,55 @@ function fakeCodex(events, exitCode, stderrText = '') {
   return { spawnImpl, calls }
 }
 
+/**
+ * Fake Codex that keeps emitting progress ticks and optionally finishes or
+ * stays silent. It has no pid so killProcessTree uses child.kill() and never
+ * invokes taskkill against a synthetic process id.
+ */
+function fakeStreamingCodex({ ticks = 0, intervalMs = 60, finishAfterTicks = false, finalText = 'streamed done' } = {}) {
+  const spawnImpl = (executable, args, options) => {
+    const child = new EventEmitter()
+    child.pid = undefined
+    child.stdin = new PassThrough()
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.killed = false
+    let timer = null
+    let closed = false
+    let tick = 0
+    child.kill = () => {
+      child.killed = true
+      child.emit('close', null, 'SIGKILL')
+    }
+    child.on('close', () => {
+      closed = true
+      if (timer !== null) { clearTimeout(timer); timer = null }
+    })
+    child.stdin.on('finish', () => {
+      const step = () => {
+        if (closed) return
+        tick += 1
+        child.stdout.write(`${JSON.stringify({
+          type: 'item.started',
+          item: { id: `item_${tick}`, type: 'command_execution', command: `echo tick ${tick}`, status: 'in_progress' },
+        })}\n`)
+        if (finishAfterTicks && tick >= ticks) {
+          child.stdout.write(`${JSON.stringify({ type: 'item.completed', item: { id: 'final', type: 'agent_message', text: finalText } })}\n`)
+          child.stdout.write(`${JSON.stringify({ type: 'turn.completed' })}\n`)
+          child.stdout.end()
+          child.stderr.end()
+          timer = setTimeout(() => child.emit('close', 0, null), 10)
+          return
+        }
+        if (tick < ticks) timer = setTimeout(step, intervalMs)
+      }
+      timer = setTimeout(step, 10)
+    })
+    return child
+  }
+  return { spawnImpl }
+}
+
 {
   const { spawnImpl, calls } = fakeCodex([
     { type: 'thread.started', thread_id: '01a2-test' },
@@ -316,6 +369,76 @@ OK('Codex quota failure')
   assert.match(result.errorText, /未返回最终文本|最终文本/)
 }
 OK('Codex missing final answer')
+
+{
+  // Active output resets the idle watchdog even when the run is much longer
+  // than both the idle timeout and the old hard-coded 30-minute default.
+  const { spawnImpl } = fakeStreamingCodex({ ticks: 6, intervalMs: 55, finishAfterTicks: true })
+  const result = await runCodex({
+    executable: '/fake/codex', cwd: process.cwd(), prompt: 'keep working',
+    timeoutMs: 2_500, idleTimeoutMs: 170, spawnImpl,
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.timedOut, false)
+  assert.equal(result.timeoutKind, null)
+  assert.equal(result.finalText, 'streamed done')
+  assert.ok(result.durationMs >= 280, `expected active run to outlive the idle window, got ${result.durationMs}ms`)
+}
+OK('Codex streamed activity keeps a long run alive past the idle watchdog')
+
+{
+  const { spawnImpl } = fakeStreamingCodex({ ticks: 1, finishAfterTicks: false })
+  const result = await runCodex({
+    executable: '/fake/codex', cwd: process.cwd(), prompt: 'go silent',
+    timeoutMs: 2_500, idleTimeoutMs: 160, spawnImpl,
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.timedOut, true)
+  assert.equal(result.timeoutKind, 'idle')
+  assert.match(result.errorText, /没有任何输出/)
+  assert.match(result.errorText, /可能已卡住/)
+  assert.ok(result.durationMs < 2_000)
+}
+OK('Codex idle watchdog terminates a silent/stuck run with a clear reason')
+
+{
+  const { spawnImpl } = fakeStreamingCodex({ ticks: 1_000, intervalMs: 35, finishAfterTicks: false })
+  const result = await runCodex({
+    executable: '/fake/codex', cwd: process.cwd(), prompt: 'run forever',
+    timeoutMs: 360, idleTimeoutMs: 260, spawnImpl,
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.timedOut, true)
+  assert.equal(result.timeoutKind, 'hard')
+  assert.match(result.errorText, /单任务上限/)
+  assert.ok(result.durationMs >= 300 && result.durationMs < 2_000, `hard cap should fire around 360ms, got ${result.durationMs}ms`)
+}
+OK('Codex hard task cap still stops a continuously active task')
+
+{
+  const defaults = createDefaultState({ workspace: 'C:\\work', roomName: 'Codex 工作组', workerPreset: 'standard' })
+  assert.equal(STATE_VERSION, 3)
+  assert.equal(defaults.settings.codexTimeoutMs, DEFAULT_CODEX_TIMEOUT_MS)
+  assert.equal(defaults.settings.codexIdleTimeoutMs, DEFAULT_CODEX_IDLE_TIMEOUT_MS)
+  assert.equal(DEFAULT_CODEX_TIMEOUT_MS, 4 * 60 * 60_000)
+  assert.equal(DEFAULT_CODEX_IDLE_TIMEOUT_MS, 30 * 60_000)
+  assert.equal(formatCodexDuration(DEFAULT_CODEX_TIMEOUT_MS), '4 小时')
+  assert.equal(formatCodexDuration(DEFAULT_CODEX_IDLE_TIMEOUT_MS), '30 分钟')
+
+  // A v2 state stored the old 30-minute default. It must migrate to the new
+  // 4-hour default instead of silently keeping the too-short limit.
+  const legacy = normalizeState({ version: 2, settings: { codexTimeoutMs: 30 * 60_000 } }, defaults)
+  assert.equal(legacy.version, 3)
+  assert.equal(legacy.settings.codexTimeoutMs, DEFAULT_CODEX_TIMEOUT_MS)
+  assert.equal(legacy.settings.codexIdleTimeoutMs, DEFAULT_CODEX_IDLE_TIMEOUT_MS)
+
+  // An explicit value in a v3 state (including 30 minutes or a disabled idle
+  // watchdog) is preserved on later loads.
+  const explicit = normalizeState({ version: 3, settings: { codexTimeoutMs: 30 * 60_000, codexIdleTimeoutMs: 0 } }, defaults)
+  assert.equal(explicit.settings.codexTimeoutMs, 30 * 60_000)
+  assert.equal(explicit.settings.codexIdleTimeoutMs, 0)
+}
+OK('long-task timeout defaults and v2 -> v3 state migration')
 
 // ---------------------------------------------------------------------------
 // Engine transitions with a minimal context
@@ -1036,5 +1159,70 @@ OK('recalled user message suppresses a queued/in-flight Gemini direct reply')
   }
 }
 OK('Gemini key is stored via DSH credentials and never exposed; model switching works')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    assert.equal(engine.state.settings.codexTimeoutMs, DEFAULT_CODEX_TIMEOUT_MS)
+    assert.equal(engine.state.settings.codexIdleTimeoutMs, DEFAULT_CODEX_IDLE_TIMEOUT_MS)
+    assert.equal(engine.publicState().settings.codexTimeoutMs, DEFAULT_CODEX_TIMEOUT_MS)
+    assert.equal(engine.publicState().settings.codexIdleTimeoutMs, DEFAULT_CODEX_IDLE_TIMEOUT_MS)
+    engine.updateSettings({ codexTimeoutMs: 2 * 60 * 60_000, codexIdleTimeoutMs: 10 * 60_000 })
+    assert.equal(engine.state.settings.codexTimeoutMs, 2 * 60 * 60_000)
+    assert.equal(engine.state.settings.codexIdleTimeoutMs, 10 * 60_000)
+    assert.match(engine.state.messages.at(-1).text, /普通任务超时上限改为 2 小时/)
+    engine.updateSettings({ codexIdleTimeoutMs: 0 })
+    assert.equal(engine.state.settings.codexIdleTimeoutMs, 0)
+    assert.throws(() => engine.updateSettings({ codexTimeoutMs: 1_000 }), /超时上限/)
+    assert.throws(() => engine.updateSettings({ codexIdleTimeoutMs: 1_000 }), /无输出超时/)
+    assert.equal(engine.state.settings.codexTimeoutMs, 2 * 60 * 60_000)
+    assert.equal(engine.state.settings.codexIdleTimeoutMs, 0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('Codex timeout settings are validated, applied to the next task, and exposed')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    const task = makeTask(engine, 'task-77')
+    engine.completeCodexRun(task, fakeRun({
+      ok: false, exitCode: null, finalText: '',
+      timedOut: true, timeoutKind: 'hard',
+      errorText: 'Codex 超过 4 小时仍未结束，已达到单任务上限，已终止。',
+      durationMs: 14_400_000,
+    }))
+    assert.equal(task.status, 'failed')
+    assert.equal(task.timeoutKind, 'hard')
+    assert.match(task.error, /已完成的改动会保留/)
+    assert.match(task.error, /persistent/)
+    const errorMessage = engine.state.messages.at(-1)
+    assert.equal(errorMessage.author, 'system')
+    assert.equal(errorMessage.kind, 'error')
+    assert.match(errorMessage.text, /Codex 执行失败/)
+    assert.match(errorMessage.text, /单任务上限/)
+    assert.equal(engine.reviewPrompts.length, 1)
+    const notice = engine.reviewPrompts[0]
+    assert.match(notice, /任务超时终止/)
+    assert.match(notice, /任务 #77/)
+    assert.match(notice, /单任务上限/)
+    assert.match(notice, /不要原样重跑整个大任务/)
+    assert.match(notice, /workgroup_dispatch_codex/)
+
+    engine.state.settings.autoReview = false
+    const quietTask = makeTask(engine, 'task-78')
+    engine.completeCodexRun(quietTask, fakeRun({
+      ok: false, exitCode: null, finalText: '', timedOut: true, timeoutKind: 'idle',
+      errorText: 'Codex 已超过 30 分钟没有任何输出，可能已卡住，已终止。',
+      durationMs: 1_800_000,
+    }))
+    assert.equal(quietTask.status, 'failed')
+    assert.equal(engine.reviewPrompts.length, 1)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('Codex timeout wakes the lead once with partial-work recovery guidance')
 
 console.log('all workgroup tests passed')

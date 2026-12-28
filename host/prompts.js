@@ -160,6 +160,47 @@ export function buildReviewPrompt({ task, result, workspace, quotaLine, round, m
   return lines.join('\n')
 }
 
+/**
+ * Wake the lead when Codex is terminated by the timeout watchdog. The lead
+ * should inspect partial work, explain what happened, and split the remainder
+ * into smaller tasks instead of silently losing a 30+ minute run.
+ */
+export function buildTimeoutPrompt({ task, errorText, workspace, quotaLine, taskSummary, contexts, logPath, durationMs }) {
+  const lines = []
+  lines.push('[工作组唤醒 · Codex 任务超时终止]')
+  lines.push('')
+  lines.push(`任务 #${task.id.replace(/^task-/, '')}「${task.title}」没有完成：运行超时，已被系统终止。`)
+  lines.push('这次任务没有最终回复，也没有进入正常的完成/自动审查流程；工作区里已产生的文件改动不会自动回滚。')
+  lines.push('')
+  lines.push(`终止原因：${clip(errorText ?? '', 1_800)}`)
+  if (Number.isFinite(durationMs)) lines.push(`本次运行时长：约 ${Math.max(1, Math.round(durationMs / 60_000))} 分钟`)
+  lines.push(`工作目录：${workspace}`)
+  lines.push(`Codex 状态：${quotaLine}`)
+  if (typeof taskSummary === 'string' && taskSummary !== '') lines.push(`任务队列：${taskSummary}`)
+  if (typeof logPath === 'string' && logPath !== '') lines.push(`任务日志：${logPath}`)
+  lines.push('')
+  lines.push('任务说明（节选）：')
+  lines.push(clip(task.body ?? '', 12_000))
+  const processLog = Array.isArray(task.processLog) ? task.processLog.slice(-18) : []
+  if (processLog.length > 0) {
+    lines.push('')
+    lines.push('最近过程记录：')
+    for (const entry of processLog) lines.push(`- ${clip(entry, 300)}`)
+  }
+  const briefing = contextBriefingLines(contexts)
+  if (briefing.length > 0) {
+    lines.push('')
+    lines.push(...briefing)
+  }
+  lines.push('')
+  lines.push('请你现在按这个顺序处理，并直接向群汇报：')
+  lines.push('1. 先检查工作区里该任务已产生的文件和改动，分清哪些可能已完成、哪些还是半成品；不要假设全部完成，也不要声称你没验证过的结果。')
+  lines.push('2. 向用户简短说明：为什么会被终止、已经保留了哪些成果、还缺什么、下一步建议。')
+  lines.push('3. 优先把剩余工作拆成 1～2 个更小、可验收的 Codex 任务，用 workgroup_dispatch_codex 派单，让每个任务能在较短时间内收尾；不要原样重跑整个大任务。如果判断只是偶发卡住，也可以明确建议用户重试原任务。')
+  lines.push('4. 在用户确认前，不要连续自动重试多次；如还有未验证的风险，列出来让用户决定。')
+  return lines.join('\n')
+}
+
 export function buildCodexPrompt({ task, workspace, roundNote, contexts, attachments }) {
   const readOnlyHandoff = task.kind === 'handoff'
   const lines = []

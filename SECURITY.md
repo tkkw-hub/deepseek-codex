@@ -24,7 +24,7 @@
 
 本插件是一个本地 DSH 扩展，不是安全沙箱，也不提供额外的租户隔离。
 
-- **Codex 执行**：任务通过本地 Codex CLI 运行，使用 `--ask-for-approval never` 和用户选择的沙箱级别。默认是 `workspace-write`；`danger-full-access` 会让 Codex 在较高权限下运行。持续思考（`persistent`）会把普通任务超时放宽到约 24 小时，请谨慎与高权限沙箱组合使用。
+- **Codex 执行**：任务通过本地 Codex CLI 运行，使用 `--ask-for-approval never` 和用户选择的沙箱级别。默认是 `workspace-write`；`danger-full-access` 会让 Codex 在较高权限下运行。普通任务最长约 4 小时，连续 30 分钟无输出会被终止；持续思考（`persistent`）放宽到约 24 小时并关闭无输出看门狗，请谨慎与高权限沙箱组合使用；超时后工作区里已产生的改动不会自动回滚。
 - **DeepSeek 领队**：领队是插件创建的独立 DSH Session，继承当前 profile 的权限；工具被限制在白名单内，但这不等于沙箱。它可以把任务派给 Codex，但不能直接调用 `workgroup_control`。
 - **Gemini 成员**：直接调用 Google Gemini API，没有工作区写入或命令执行工具；但消息正文、附件媒体/文本、导入的阅读版上下文和上下文简报会发送给 Google Gemini API。API Key 存于 DSH 凭据 `GEMINI_API_KEY`，不写状态/客户端；curl 的 Key 与代理只在私有临时配置文件中，不进入命令行参数或日志。Gemini 返回内容也属于不可信模型输出，不应直接执行其中的指令。
 - **桥接工具**：`workgroup_send`、`workgroup_inspect`、`workgroup_control` 会附加到受信任的根 DSH 会话（排除 QQ 预设、子代理和工作组领队）。`workgroup_control` 能修改本地设置、取消/重试任务、导入历史对话和切换模型；只应在可信会话中使用。

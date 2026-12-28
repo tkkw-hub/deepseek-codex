@@ -4,10 +4,15 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-export const STATE_VERSION = 2
+export const STATE_VERSION = 3
 export const MAX_MESSAGES = 600
 export const MAX_TASKS = 80
 export const MAX_CONTEXTS = 40
+export const LEGACY_CODEX_TIMEOUT_MS = 30 * 60_000
+export const DEFAULT_CODEX_TIMEOUT_MS = 4 * 60 * 60_000
+export const DEFAULT_CODEX_IDLE_TIMEOUT_MS = 30 * 60_000
+export const MIN_CODEX_TIMEOUT_MS = 60_000
+export const MAX_CODEX_TIMEOUT_MS = 24 * 60 * 60_000
 
 export function resolveStateDir(configuredDir) {
   if (typeof configuredDir === 'string' && configuredDir.trim() !== '') {
@@ -50,7 +55,8 @@ export function createDefaultState({ workspace, roomName, workerPreset }) {
       codexReasoningEffort: '',
       geminiModel: 'gemini-3.5-flash',
       quotaRetryFallbackMs: 30 * 60_000,
-      codexTimeoutMs: 30 * 60_000,
+      codexTimeoutMs: DEFAULT_CODEX_TIMEOUT_MS,
+      codexIdleTimeoutMs: DEFAULT_CODEX_IDLE_TIMEOUT_MS,
       maxAutoReviewRounds: 2,
     },
     messages: [],
@@ -71,6 +77,7 @@ function textOr(value, fallback) {
  */
 export function normalizeState(state, defaults) {
   if (state === null || typeof state !== 'object') state = {}
+  const previousVersion = Number.isFinite(state.version) ? state.version : 0
   state.version = STATE_VERSION
   state.revision = Number.isFinite(state.revision) ? state.revision : 0
   state.room = state.room !== null && typeof state.room === 'object' ? state.room : {}
@@ -107,9 +114,16 @@ export function normalizeState(state, defaults) {
   state.settings.quotaRetryFallbackMs = Number.isFinite(state.settings.quotaRetryFallbackMs) && state.settings.quotaRetryFallbackMs >= 60_000
     ? state.settings.quotaRetryFallbackMs
     : settings.quotaRetryFallbackMs
-  state.settings.codexTimeoutMs = Number.isFinite(state.settings.codexTimeoutMs) && state.settings.codexTimeoutMs >= 30_000
-    ? state.settings.codexTimeoutMs
+  const legacyTimeout = previousVersion < 3 && state.settings.codexTimeoutMs === LEGACY_CODEX_TIMEOUT_MS
+  state.settings.codexTimeoutMs = !legacyTimeout && Number.isFinite(state.settings.codexTimeoutMs) && state.settings.codexTimeoutMs >= MIN_CODEX_TIMEOUT_MS
+    ? Math.min(MAX_CODEX_TIMEOUT_MS, Math.floor(state.settings.codexTimeoutMs))
     : settings.codexTimeoutMs
+  const rawIdle = state.settings.codexIdleTimeoutMs
+  state.settings.codexIdleTimeoutMs = rawIdle === 0
+    ? 0
+    : Number.isFinite(rawIdle) && rawIdle >= MIN_CODEX_TIMEOUT_MS
+      ? Math.min(MAX_CODEX_TIMEOUT_MS, Math.floor(rawIdle))
+      : settings.codexIdleTimeoutMs
   state.settings.maxAutoReviewRounds = Number.isFinite(state.settings.maxAutoReviewRounds)
     ? Math.max(0, Math.min(10, Math.floor(state.settings.maxAutoReviewRounds)))
     : settings.maxAutoReviewRounds

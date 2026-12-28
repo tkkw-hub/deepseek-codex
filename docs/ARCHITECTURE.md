@@ -67,7 +67,7 @@ flowchart LR
 | `index.js` | 插件入口；注册 13 个 RPC 路由和 2 个上传/资源 HTTP 路由（`/api/workgroup/upload`、`/api/workgroup/asset`）；向符合条件的 Agent 附加桥接工具；监听 `agent/created`、`agent/disposed` 并周期扫描；启动/释放 engine |
 | `client.js` | React（通过 DSH 的 `react` 运行时）界面：侧栏布局、消息 markdown、过程展开、任务操作、模型卡片、导入卡片、设置、中英文词条和样式 |
 | `host/engine.js` | 核心状态机：房间消息、领队会话、Codex 队列、自动审查、额度、模型切换、上下文导入、RPC 分发、状态读写 |
-| `host/codex.js` | 定位 Codex CLI；`codex exec --json` 参数和进程管理；解析 JSONL 进度、最终文本、错误和额度；超时/中止/进程树清理 |
+| `host/codex.js` | 定位 Codex CLI；`codex exec --json` 参数和进程管理；解析 JSONL 进度、最终文本、错误和额度；**活动感知超时**（硬上限 + 无输出看门狗）/中止/进程树清理 |
 | `host/gemini.js` | 直接 Gemini API 客户端：模型清单、curl 传输（Key/代理只在临时 config 文件）、内联图片/视频/音频/PDF、文本附件、18MiB 媒体/20MiB 请求体限制、错误映射与超时/中止 |
 | `host/uploads.js` | 附件分类（image/video/audio/pdf/text/file）、安全文件名、工作区 `.workgroup/uploads/` 流式暂存、路径校验、展示安全 Content-Type |
 | `host/contexts.js` | 列出 Codex 线程和 DSH 会话；过滤不可见记录；导出阅读版和原始记录；解析 Codex rollout 与 DSH 事件；复制 DeepSeek 图片 |
@@ -174,6 +174,11 @@ sequenceDiagram
   - 非 `handoff` 且 `autoReview` 开启时，将审查提示入队给领队；
   - `handoff` 跳过自动审查；
   - 记录审查轮次，领队继续派单时受 `maxAutoReviewRounds`（默认 2）限制。
+- **长任务超时**：
+  - `runCodex` 使用两个计时器：`timeoutMs` 硬上限（默认 4 小时）和 `idleTimeoutMs` 无输出看门狗（默认 30 分钟；任意 stdout/stderr 输出会重置）；`timeoutKind` 为 `hard` 或 `idle`。
+  - `persistent`（仅普通任务、非 `handoff`）使用 `max(codexTimeoutMs, 24h + 5m)` 硬上限并关闭无输出看门狗；`handoff` 仍会降级为 `high` 并使用普通超时。
+  - 超时后 `finishTaskFailure` 写入错误（附带“已完成的改动会保留 + 重试/拆分/persistent”提示）；若 `autoReview` 开启且任务非 `handoff`，`notifyLeadOfTimeout` 会以 `buildTimeoutPrompt` 唤醒领队一次，要求检查部分成果、向用户解释原因并优先把剩余工作拆成更小任务；关闭自动审查时不额外唤醒。
+  - `retryTask` 清除 `task.timeoutKind` 并重新排队；任务原有工作区改动保留。
 - 取消运行中任务会中止子进程并清理进程树（Windows 使用 `taskkill /T /F`）。
 - 进程中断恢复：`start()` 会把遗留的 `running` 任务改为 `queued` 并重新运行整个任务；不续接旧 Codex 线程。
 
@@ -190,14 +195,14 @@ sequenceDiagram
 `state.json` 的主要结构：
 
 ```text
-version            状态版本（STATE_VERSION = 2）
+version            状态版本（STATE_VERSION = 3）
 revision           单调递增修订号，供 UI 对比
 room               id/name/workspace/workerSessionId/workerPreset/createdAt
 quota              limitedUntil/message/updatedAt/lastResetText/fallback
 settings           autoReview/autoResume/codexSandbox/codexExecutable
                    leadProvider/leadModel/leadReasoningEffort
                    codexModel/codexReasoningEffort/geminiModel
-                   quotaRetryFallbackMs/codexTimeoutMs/maxAutoReviewRounds
+                   quotaRetryFallbackMs/codexTimeoutMs/codexIdleTimeoutMs/maxAutoReviewRounds
 messages           最近消息（最多 600 条）
 tasks              Codex 任务（最多 80 个；活动任务优先保留）
 contexts           已导入上下文元数据（最多 40 条）
@@ -210,6 +215,7 @@ nextTaskNumber     下一个任务编号
 - 撤回的消息保留 `recalled: true`、`recalledAt` 和最少元数据（`via` / `taskId`），正文与其余元数据会清空；`normalizeState` 会再次执行同样的清洗。
 - 用户消息的 `meta.attachments` 保存 `{id,name,kind,mime,size,relPath}`；`normalizeState` 校验并保留该形状；撤回时整段 `meta` 清空，因此附件引用会移除（磁盘文件保留）。
 - 上下文条目保存 `owner`（归属成员，默认 `source`）、`targets`（实际接收方数组）和兼容字段 `target`（`targets[0]`）。旧状态的 `target` 会迁移为 `targets: [target]`，不会追加以往未参与的成员。
+- 普通任务默认 `codexTimeoutMs=4h`、`codexIdleTimeoutMs=30m`；v2 状态里保存的旧默认 30 分钟（`1800000`）在升级到 v3 时迁移为 4 小时，显式设置的新值（含 30 分钟、`0` 关闭看门狗）在后续加载中保留。超时/看门狗可在 `workgroup_control` 的 `set_settings` 中调整并校验（1 分钟–24 小时，`0` 仅用于关闭无输出看门狗）。
 - 裁剪只影响状态中的消息/任务/上下文元数据，不删除工作区里的 `.workgroup/contexts/` 文件，也不删除 DSH/Codex 的原始会话。
 - `normalizeState` 为旧状态补全字段、修正类型和排序；升级状态结构时应递增 `STATE_VERSION` 并保持向后兼容。
 
@@ -223,7 +229,7 @@ nextTaskNumber     下一个任务编号
 4. 任务启动时把生效的模型/强度写入 `codex exec` 参数：
    `--model <model> --effort <effort>`；未选择时也解析配置后传入，使 UI 显示的当前选择与实际运行一致。
 5. `validateCodexSelection` 在切换时校验模型存在、强度受支持；`gpt-6.3-astra` 支持 `low/medium/high/xhigh/max/ultra/persistent`。
-6. 普通任务如果生效强度是 `persistent`，超时取 `max(codexTimeoutMs, 24h + 5min)`；`handoff` 只读任务会自动把 `persistent`/`ultra` 降到 `high`，且使用常规 30 分钟超时。
+6. 普通任务如果生效强度是 `persistent`，超时取 `max(codexTimeoutMs, 24h + 5min)` 且关闭无输出看门狗；`handoff` 只读任务会自动把 `persistent`/`ultra` 降到 `high`，并使用常规 4 小时上限 + 30 分钟无输出看门狗。
 
 ### DeepSeek 领队
 
@@ -307,7 +313,7 @@ nextTaskNumber     下一个任务编号
 | `setGeminiKey` | `{ apiKey }` | 通过 DSH `ctx.credentials.set` 保存 `GEMINI_API_KEY`；Key 不返回、不写状态 |
 | `clearGeminiKey` | `{}` | 清除 DSH 凭据中的 `GEMINI_API_KEY` |
 | `setWorkspace` | `{ workspace }` | 切换工作目录（无活动任务时） |
-| `setSettings` | `{ autoReview?, autoResume?, codexSandbox? }` | 修改协作设置 |
+| `setSettings` | `{ autoReview?, autoResume?, codexSandbox?, codexTimeoutMs?, codexIdleTimeoutMs? }` | 修改协作设置与 Codex 超时/无输出看门狗（下一任务生效） |
 | `cancelTask` | `{ taskId }` | 取消运行中任务或正在等待的任务 |
 | `retryTask` | `{ taskId }` | 重试失败/取消的任务 |
 | `contextSources` | `{ source: "codex" \| "deepseek" }` | 列出可导入对话 |

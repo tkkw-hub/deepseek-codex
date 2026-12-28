@@ -130,7 +130,7 @@ export function createRoomInspectTool(engine) {
 export function createRoomControlTool(engine) {
   return {
     name: 'workgroup_control',
-    description: '维护「Codex 工作组」的本地设置和任务：设置 Codex 程序路径、切换自动审查/自动续跑/沙箱、更换工作目录、取消或重试任务；也可以列出/导入 Codex 或 DeepSeek 历史对话作为只读交接上下文，以及查看/切换 DeepSeek 领队、Codex 与 Gemini 的模型和思考强度（支持 GPT-6.3-Astra 的持续思考 persistent）。只影响本机工作组；导入时 handoff 会同时唤醒除上下文所属方之外的另外两个 AI（按分工只读阅读，Gemini 提供独立第二意见，不唤醒上下文所属方）。',
+    description: '维护「Codex 工作组」的本地设置和任务：设置 Codex 程序路径、切换自动审查/自动续跑/沙箱/任务超时、更换工作目录、取消或重试任务；也可以列出/导入 Codex 或 DeepSeek 历史对话作为只读交接上下文，以及查看/切换 DeepSeek 领队、Codex 与 Gemini 的模型和思考强度（支持 GPT-6.3-Astra 的持续思考 persistent）。只影响本机工作组；导入时 handoff 会同时唤醒除上下文所属方之外的另外两个 AI（按分工只读阅读，Gemini 提供独立第二意见，不唤醒上下文所属方）。',
     parameters: {
       type: 'object',
       properties: {
@@ -159,6 +159,14 @@ export function createRoomControlTool(engine) {
           type: 'string',
           enum: ['read-only', 'workspace-write', 'danger-full-access'],
           description: 'set_settings 时可选：Codex 的沙箱权限。',
+        },
+        codexTimeoutMs: {
+          type: 'number',
+          description: 'set_settings 时可选：普通 Codex 任务单次运行上限（毫秒，1 分钟到 24 小时；下一任务生效；默认 4 小时）。',
+        },
+        codexIdleTimeoutMs: {
+          type: 'number',
+          description: 'set_settings 时可选：Codex 连续无输出多久后终止（毫秒；0 关闭看门狗；默认 30 分钟；下一任务生效）。',
         },
         workspace: {
           type: 'string',
@@ -216,6 +224,8 @@ export function createRoomControlTool(engine) {
             ...(typeof args.autoReview === 'boolean' ? { autoReview: args.autoReview } : {}),
             ...(typeof args.autoResume === 'boolean' ? { autoResume: args.autoResume } : {}),
             ...(typeof args.codexSandbox === 'string' ? { codexSandbox: args.codexSandbox } : {}),
+            ...(typeof args.codexTimeoutMs === 'number' ? { codexTimeoutMs: args.codexTimeoutMs } : {}),
+            ...(typeof args.codexIdleTimeoutMs === 'number' ? { codexIdleTimeoutMs: args.codexIdleTimeoutMs } : {}),
           })
           return `工作组设置已更新。\n\n${engine.describe(3)}`
         }

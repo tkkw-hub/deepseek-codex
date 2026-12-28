@@ -18,6 +18,18 @@ function truncate(value, max = 220) {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text
 }
 
+/** Human-readable duration for timeout messages and settings summaries. */
+export function formatCodexDuration(ms) {
+  const value = Number(ms)
+  if (!Number.isFinite(value) || value <= 0) return '0 秒'
+  if (value >= 60 * 60_000) {
+    const hours = Math.round((value / (60 * 60_000)) * 10) / 10
+    return `${Number.isInteger(hours) ? hours : hours.toFixed(1)} 小时`
+  }
+  if (value >= 60_000) return `${Math.max(1, Math.round(value / 60_000))} 分钟`
+  return `${Math.max(1, Math.round(value / 1000))} 秒`
+}
+
 function logLine(log, line) {
   try { log?.write(`${line}\n`) } catch { /* a diagnostic log must never break a run */ }
 }
@@ -93,7 +105,12 @@ function normalizeArgs(executable, cwd, sandboxMode, model, reasoningEffort) {
 }
 
 function killProcessTree(child) {
-  if (child === undefined || child === null || child.pid === undefined) return
+  if (child === undefined || child === null) return
+  if (child.pid === undefined) {
+    // Used by the deterministic test doubles; real children always have a pid.
+    try { child.kill?.() } catch { /* already gone */ }
+    return
+  }
   try {
     if (process.platform === 'win32') {
       const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
@@ -121,6 +138,7 @@ function killProcessTree(child) {
  * @param {string} [options.reasoningEffort] - Optional Codex reasoning effort (for example persistent).
  * @param {AbortSignal} [options.signal]
  * @param {number} [options.timeoutMs]
+ * @param {number} [options.idleTimeoutMs] - Kill after this long without any stdout/stderr output; 0 disables the idle watchdog.
  * @param {string} [options.logPath]
  * @param {(child: import('node:child_process').ChildProcessWithoutNullStreams) => void} [options.onSpawn]
  * @param {(update: { kind: 'progress' | 'process', text?: string, value?: string }) => void} [options.onUpdate]
@@ -128,7 +146,8 @@ function killProcessTree(child) {
  */
 export async function runCodex(options) {
   const {
-    executable, cwd, prompt, sandboxMode = 'workspace-write', model = '', reasoningEffort = '', signal, timeoutMs = 30 * 60_000,
+    executable, cwd, prompt, sandboxMode = 'workspace-write', model = '', reasoningEffort = '', signal,
+    timeoutMs = 4 * 60 * 60_000, idleTimeoutMs = 0,
     logPath, onSpawn, onUpdate, spawnImpl = spawn, env = {},
   } = options
   const startedAt = Date.now()
@@ -178,6 +197,7 @@ export async function runCodex(options) {
   let sawTurnCompleted = false
   let sawTurnFailed = false
   let timedOut = false
+  let timeoutKind = null
   let aborted = false
   let spawnError = null
   let stderr = ''
@@ -192,6 +212,7 @@ export async function runCodex(options) {
   }
 
   const consume = (line) => {
+    touchActivity()
     logLine(log, line)
     const trimmed = line.trim()
     if (trimmed === '') return
@@ -250,6 +271,7 @@ export async function runCodex(options) {
   const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity })
   rl.on('line', consume)
   child.stderr.on('data', (chunk) => {
+    touchActivity()
     const text = chunk.toString('utf8')
     logLine(log, text.replace(/\n+$/, ''))
     if (stderr.length < 200_000) stderr += text
@@ -263,13 +285,36 @@ export async function runCodex(options) {
     finish({ exitCode: code, signalName })
   })
 
-  const timeout = setTimeout(() => {
+  let hardTimer = null
+  let idleTimer = null
+  const clearWatchdogs = () => {
+    if (hardTimer !== null) { clearTimeout(hardTimer); hardTimer = null }
+    if (idleTimer !== null) { clearTimeout(idleTimer); idleTimer = null }
+  }
+  const onTimeout = (kind) => {
+    if (timedOut || aborted || closedOnce) return
     timedOut = true
-    errors.push(`Codex 超过 ${Math.round(timeoutMs / 1000)} 秒未结束，已终止。`)
-    update({ kind: 'progress', text: '执行超时，正在终止' })
+    timeoutKind = kind
+    if (kind === 'idle') {
+      errors.push(`Codex 已超过 ${formatCodexDuration(idleTimeoutMs)}没有任何输出，可能已卡住，已终止。`)
+      update({ kind: 'progress', text: '长时间无输出，正在终止' })
+    } else {
+      errors.push(`Codex 超过 ${formatCodexDuration(timeoutMs)}仍未结束，已达到单任务上限，已终止。`)
+      update({ kind: 'progress', text: '达到单任务上限，正在终止' })
+    }
+    clearWatchdogs()
     killProcessTree(child)
     armKillSafetyTimer()
-  }, Math.max(5_000, timeoutMs))
+  }
+  function touchActivity() {
+    if (timedOut || aborted || closedOnce) return
+    if (idleTimer !== null) clearTimeout(idleTimer)
+    if (Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0) {
+      idleTimer = setTimeout(() => onTimeout('idle'), Math.max(50, idleTimeoutMs))
+    }
+  }
+  hardTimer = setTimeout(() => onTimeout('hard'), Math.max(50, timeoutMs))
+  touchActivity()
 
   const onAbort = () => {
     aborted = true
@@ -293,7 +338,7 @@ export async function runCodex(options) {
   }
 
   const result = await closed
-  clearTimeout(timeout)
+  clearWatchdogs()
   if (killSafetyTimer !== null) clearTimeout(killSafetyTimer)
   if (signal !== undefined) signal.removeEventListener('abort', onAbort)
   rl.close()
@@ -326,6 +371,7 @@ export async function runCodex(options) {
     processLog,
     quota,
     timedOut,
+    timeoutKind,
     aborted,
     spawnError,
     durationMs: Date.now() - startedAt,

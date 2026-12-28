@@ -9,8 +9,11 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 import { createAskGeminiTool, createDispatchTool } from './tools.js'
-import { createDefaultState, loadState, saveState, trimState, resolveStateDir } from './state.js'
-import { runCodex, resolveCodexExecutable } from './codex.js'
+import {
+  MAX_CODEX_TIMEOUT_MS, MIN_CODEX_TIMEOUT_MS,
+  createDefaultState, loadState, saveState, trimState, resolveStateDir,
+} from './state.js'
+import { formatCodexDuration, runCodex, resolveCodexExecutable } from './codex.js'
 import { detectQuotaLimit, quotaResumeAt, formatQuotaTime } from './quota.js'
 import {
   exportContextToWorkspace, formatBytes, listCodexContexts, listDeepSeekContexts,
@@ -22,7 +25,7 @@ import {
 import {
   GEMINI_ROLE_PROMPT, LEAD_ROLE_PROMPT, buildCodexHandoffBody, buildCodexPrompt, buildContextHandoffPrompt,
   buildGeminiAskPrompt, buildGeminiContextHandoffPrompt, buildGeminiUserPrompt,
-  buildReviewPrompt, buildUserWakePrompt,
+  buildReviewPrompt, buildTimeoutPrompt, buildUserWakePrompt,
   describeCodexAvailability, parseWakeMarker,
 } from './prompts.js'
 import { attachmentPromptLines, publicAttachment, resolveUploadPath, saveUpload } from './uploads.js'
@@ -1356,6 +1359,29 @@ export class WorkgroupEngine {
       next.codexSandbox = patch.codexSandbox
       changed.push(`Codex 沙箱改为 ${patch.codexSandbox}`)
     }
+    if (patch.codexTimeoutMs !== undefined) {
+      const value = Number(patch.codexTimeoutMs)
+      if (!Number.isFinite(value) || value < MIN_CODEX_TIMEOUT_MS || value > MAX_CODEX_TIMEOUT_MS) {
+        throw new WorkgroupError('workgroup/invalid-setting', '普通任务超时上限需在 1 分钟到 24 小时之间')
+      }
+      const rounded = Math.floor(value)
+      if (rounded !== this.state.settings.codexTimeoutMs) {
+        next.codexTimeoutMs = rounded
+        changed.push(`普通任务超时上限改为 ${formatCodexDuration(rounded)}（下一任务生效）`)
+      }
+    }
+    if (patch.codexIdleTimeoutMs !== undefined) {
+      const value = Number(patch.codexIdleTimeoutMs)
+      const valid = value === 0 || (Number.isFinite(value) && value >= MIN_CODEX_TIMEOUT_MS && value <= MAX_CODEX_TIMEOUT_MS)
+      if (!valid) {
+        throw new WorkgroupError('workgroup/invalid-setting', '无输出超时需为 0（关闭）或 1 分钟到 24 小时之间')
+      }
+      const rounded = Math.floor(value)
+      if (rounded !== this.state.settings.codexIdleTimeoutMs) {
+        next.codexIdleTimeoutMs = rounded
+        changed.push(rounded === 0 ? '无输出超时看门狗已关闭（下一任务生效）' : `无输出超时改为 ${formatCodexDuration(rounded)}（下一任务生效）`)
+      }
+    }
     if (typeof patch.codexExecutable === 'string') {
       const value = patch.codexExecutable.trim().replace(/^"|"$/g, '')
       if (value !== '') {
@@ -1828,6 +1854,7 @@ export class WorkgroupEngine {
     task.resumeAt = null
     task.progress = ''
     task.cancelRequested = false
+    task.timeoutKind = null
     task.processLog.push('用户要求重新排队。')
     this.addSystemStatus(`任务 #${task.id.replace(/^task-/, '')} 已重新排队。`, task.id)
     this.bump()
@@ -1913,9 +1940,13 @@ export class WorkgroupEngine {
     const effectiveEffort = task.kind === 'handoff'
       ? handoffSafeCodexEffort(modelInfo, selectedEffort)
       : selectedEffort
-    const timeoutMs = task.kind !== 'handoff' && selectedEffort === 'persistent'
+    const persistent = task.kind !== 'handoff' && selectedEffort === 'persistent'
+    const timeoutMs = persistent
       ? Math.max(this.state.settings.codexTimeoutMs, PERSISTENT_TASK_TIMEOUT_MS)
       : this.state.settings.codexTimeoutMs
+    // Persistent runs are expected to think for a long time; they keep the
+    // 24h hard cap but do not get the ordinary no-output watchdog.
+    const idleTimeoutMs = persistent ? 0 : this.state.settings.codexIdleTimeoutMs
     const modelTag = selectedModel === ''
       ? ''
       : `（${modelInfo?.name ?? selectedModel}${effectiveEffort === '' ? '' : ` · ${effortLabel(effectiveEffort)}`}）`
@@ -1949,6 +1980,7 @@ export class WorkgroupEngine {
         reasoningEffort: effectiveEffort || undefined,
         signal: controller.signal,
         timeoutMs,
+        idleTimeoutMs,
         logPath,
         onSpawn: (child) => { record.child = child },
         onUpdate: (update) => this.onCodexUpdate(record, update),
@@ -1986,6 +2018,7 @@ export class WorkgroupEngine {
     task.durationMs = result.durationMs
     task.finishedAt = doneAt
     task.processLog = Array.isArray(result.processLog) ? result.processLog.slice(-80) : task.processLog
+    task.timeoutKind = result.timedOut ? (result.timeoutKind ?? 'hard') : null
     if (task.cancelRequested === true || (result.aborted && task.cancelRequested === true)) {
       this.finishTaskCancelled(task)
       return
@@ -1995,7 +2028,12 @@ export class WorkgroupEngine {
       return
     }
     if (!result.ok) {
-      this.finishTaskFailure(task, result.errorText || 'Codex 未能完成任务', 'Codex 执行失败', result.durationMs)
+      const base = result.errorText || 'Codex 未能完成任务'
+      const message = result.timedOut
+        ? `${base}\n任务没有完成，但工作区里已完成的改动会保留。可点「重试」，或让领队把剩余工作拆成更小的任务；如果需要单次运行更久，可切到 Codex 的持续思考（persistent，约 24 小时）。`
+        : base
+      this.finishTaskFailure(task, message, 'Codex 执行失败', result.durationMs)
+      if (result.timedOut) this.notifyLeadOfTimeout(task, result, message)
       return
     }
     task.status = 'done'
@@ -2037,6 +2075,27 @@ export class WorkgroupEngine {
     this.bump()
     this.persistNow()
     this.schedulePump()
+  }
+
+  /**
+   * A long task that dies from a watchdog must not vanish silently. Wake the
+   * lead once so it can inspect partial work, explain the failure and split the
+   * remainder into smaller tasks (instead of rerunning the same monolith).
+   */
+  notifyLeadOfTimeout(task, result, errorText) {
+    if (!this.state.settings.autoReview || task.kind === 'handoff' || this.disposed) return
+    const prompt = buildTimeoutPrompt({
+      task,
+      errorText,
+      workspace: this.state.room.workspace,
+      quotaLine: this.quotaLine(),
+      taskSummary: this.taskSummary(),
+      contexts: this.state.contexts,
+      logPath: task.logPath,
+      durationMs: result.durationMs,
+    })
+    this.enqueueWorkerWake(prompt)
+    this.diag(`timeout notice queued for ${task.id} (${task.timeoutKind ?? 'hard'})`)
   }
 
   finishTaskCancelled(task) {
@@ -2217,6 +2276,8 @@ export class WorkgroupEngine {
         autoReview: this.state.settings.autoReview,
         autoResume: this.state.settings.autoResume,
         codexSandbox: this.state.settings.codexSandbox,
+        codexTimeoutMs: this.state.settings.codexTimeoutMs,
+        codexIdleTimeoutMs: this.state.settings.codexIdleTimeoutMs,
       },
       models: {
         lead: {

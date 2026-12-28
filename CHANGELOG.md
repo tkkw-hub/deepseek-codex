@@ -2,6 +2,25 @@
 
 本项目的重要变更记录在该文件中。版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## [0.3.0] - 2026-12-28
+
+### 新增
+
+- **Gemini 第三成员**：通过 Google AI Studio / Gemini API 直接接入工作组，默认 `gemini-3.5-flash`，可在模型卡片中切换；支持图片、视频、音频、PDF 与长上下文分析。
+- **三模型分工**：DeepSeek 领队统筹/小任务/审查；Codex 负责重编码和本地执行；Gemini 负责多模态、长文档、第二意见与交叉复核。领队新增 `workgroup_ask_gemini` 工具。
+- **路由**：`@gemini` 直达 Gemini；`@codex` 直达 Codex；`@deepseek`/多成员点名/纯文本默认给领队；无点名但带图片/视频/音频/PDF 的消息自动交给 Gemini。多成员点名时由领队统筹。
+- **历史对话多 AI 交接**：导入并开启 handoff 时，同时激活除上下文所属方之外的另外两个 AI（Codex 来源 → DeepSeek + Gemini；DeepSeek 来源 → Codex + Gemini），各自只读阅读并给出结论。
+- **拖拽附件**：输入框支持拖拽/粘贴文件、图片、视频，带预览与移除；消息中以缩略图/视频/文件卡片展示；附件暂存在工作区 `.workgroup/uploads/`，DeepSeek/Codex 可按路径读取，Gemini 直接接收媒体内容。
+- **API Key 设置**：模型卡片中可设置/清除 Gemini API Key；密钥保存在 DSH 凭据（`GEMINI_API_KEY`），不进入群聊、状态文件或客户端回显。
+- 新增 Gemini API 客户端、上传/资源路由与 24 项离线测试（含三成员路由、附件、上下文双激活、密钥存储等）。
+
+### 已知限制
+
+- Gemini 当前为直接 API 成员，不在本机执行文件写入或命令；改文件/跑测试仍由 DeepSeek 领队或 Codex 负责。
+- Gemini 内联媒体总大小约 18 MiB、请求体约 20 MiB；更大的视频需压缩或拆分（上传文件本身上限 200 MiB，仍可作为普通附件保存）。
+- 使用 `gemini-4-*` 等前沿模型需要可用的付费 API Key / AI Pro API credits；免费层级通常只能用 `gemini-3.5-flash` 等 Flash 模型。
+- 历史对话导入来源仍为 Codex 与 DeepSeek；尚不支持导入 Gemini/Antigravity 历史记录。
+
 ## [0.2.0] - 2026-12-27
 
 ### 新增

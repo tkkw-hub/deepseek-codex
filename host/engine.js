@@ -8,21 +8,24 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 
-import { createDispatchTool } from './tools.js'
+import { createAskGeminiTool, createDispatchTool } from './tools.js'
 import { createDefaultState, loadState, saveState, trimState, resolveStateDir } from './state.js'
 import { runCodex, resolveCodexExecutable } from './codex.js'
 import { detectQuotaLimit, quotaResumeAt, formatQuotaTime } from './quota.js'
 import {
   exportContextToWorkspace, formatBytes, listCodexContexts, listDeepSeekContexts,
 } from './contexts.js'
+import { DEFAULT_GEMINI_MODEL, GEMINI_MODELS, generateGemini, resolveSystemProxy } from './gemini.js'
 import {
   effortLabel, handoffSafeCodexEffort, listDshModelOptions, resolveCodexState, validateCodexSelection,
 } from './models.js'
 import {
-  LEAD_ROLE_PROMPT, buildCodexHandoffBody, buildCodexPrompt, buildContextHandoffPrompt,
+  GEMINI_ROLE_PROMPT, LEAD_ROLE_PROMPT, buildCodexHandoffBody, buildCodexPrompt, buildContextHandoffPrompt,
+  buildGeminiAskPrompt, buildGeminiContextHandoffPrompt, buildGeminiUserPrompt,
   buildReviewPrompt, buildUserWakePrompt,
   describeCodexAvailability, parseWakeMarker,
 } from './prompts.js'
+import { attachmentPromptLines, publicAttachment, resolveUploadPath, saveUpload } from './uploads.js'
 
 const LEAD_ALLOWED_TOOLS = [
   'read', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'pwsh',
@@ -35,6 +38,7 @@ const PERSISTENT_TASK_TIMEOUT_MS = 24 * 60 * 60_000 + 5 * 60_000
 const MAX_RPC_TEXT = 40_000
 const MAX_CHAT_TEXT = 20_000
 const MAX_REVIEW_TEXT = 64_000
+const GEMINI_KEY_REF = 'GEMINI_API_KEY'
 
 export class WorkgroupError extends Error {
   constructor(code, message) {
@@ -155,6 +159,15 @@ export class WorkgroupEngine {
     this.pumpScheduled = false
     this.contextImportQueue = Promise.resolve()
     this.codexStateCache = null
+    this.geminiQueue = Promise.resolve()
+    this.geminiPending = 0
+    this.geminiActive = 0
+    this.geminiError = null
+    this.geminiConfigured = false
+    this.geminiKeyChecked = false
+    this.geminiRequest = null
+    this.geminiModels = [...GEMINI_MODELS]
+    this.pendingUploads = new Map()
   }
 
   normalizeConfiguredWorkspace(workspace) {
@@ -375,6 +388,7 @@ export class WorkgroupEngine {
       this.persistNow()
     }
     void this.resolveExecutable(false).catch(() => {})
+    void this.refreshGeminiAvailability().catch((error) => this.diag(`gemini availability refresh failed: ${this.errorText(error)}`))
     this.startWorkerWithRetry()
     this.tick()
     this.schedulePump()
@@ -433,6 +447,208 @@ export class WorkgroupEngine {
     if (typeof messageId !== 'string' || messageId === '') return false
     const message = this.findMessage(messageId)
     return message === undefined || message.recalled === true
+  }
+
+  async resolveGeminiKey() {
+    if (typeof this.config.geminiApiKey === 'string' && this.config.geminiApiKey.trim() !== '') {
+      return this.config.geminiApiKey.trim()
+    }
+    const credentials = this.ctx.get?.('credentials')
+    if (credentials !== undefined) {
+      try {
+        const hit = await credentials.resolve(GEMINI_KEY_REF)
+        if (hit !== undefined && typeof hit.value === 'string' && hit.value.trim() !== '') return hit.value.trim()
+      } catch (error) {
+        this.diag(`gemini credential resolve failed: ${this.errorText(error)}`)
+      }
+    }
+    const env = process.env.GEMINI_API_KEY
+    return typeof env === 'string' && env.trim() !== '' ? env.trim() : null
+  }
+
+  async refreshGeminiAvailability() {
+    const key = await this.resolveGeminiKey()
+    const configured = key !== null
+    const changed = this.geminiConfigured !== configured
+    this.geminiConfigured = configured
+    this.geminiKeyChecked = true
+    if (configured && this.geminiError === '未配置 Gemini API Key') this.geminiError = null
+    if (changed) {
+      this.bump()
+      this.persistNow()
+      this.diag(`gemini availability: ${configured ? 'configured' : 'not configured'}`)
+    }
+    return configured
+  }
+
+  geminiModel() {
+    const selected = typeof this.state.settings.geminiModel === 'string' ? this.state.settings.geminiModel.trim() : ''
+    return selected !== '' ? selected : DEFAULT_GEMINI_MODEL
+  }
+
+  geminiMember() {
+    const status = this.geminiActive > 0
+      ? 'working'
+      : !this.geminiConfigured
+        ? 'unconfigured'
+        : this.geminiError !== null
+          ? 'error'
+          : 'idle'
+    return {
+      status,
+      role: 'analyst',
+      configured: this.geminiConfigured,
+      model: this.geminiModel(),
+      queued: this.geminiPending,
+      error: this.geminiError,
+      capabilities: ['image', 'video', 'audio', 'pdf', 'long-context', 'second-opinion'],
+    }
+  }
+
+  async setGeminiKey(apiKey) {
+    const key = typeof apiKey === 'string' ? apiKey.trim() : ''
+    if (key === '') throw new WorkgroupError('workgroup/gemini-key', 'Gemini API Key 不能为空')
+    if (key.length > 512) throw new WorkgroupError('workgroup/gemini-key', 'Gemini API Key 过长')
+    const credentials = this.ctx.get?.('credentials')
+    if (credentials === undefined) throw new WorkgroupError('workgroup/gemini-key', 'DSH 凭据服务不可用，无法保存 Gemini Key')
+    await credentials.set(GEMINI_KEY_REF, key)
+    await this.refreshGeminiAvailability()
+    this.geminiError = null
+    this.bump()
+    this.persistNow()
+    this.diag('gemini API key stored in DSH credentials')
+    return this.publicState()
+  }
+
+  async clearGeminiKey() {
+    const credentials = this.ctx.get?.('credentials')
+    if (credentials !== undefined) {
+      try { await credentials.unset(GEMINI_KEY_REF) } catch (error) { this.diag(`gemini credential unset failed: ${this.errorText(error)}`) }
+    }
+    await this.refreshGeminiAvailability()
+    this.geminiError = null
+    this.bump()
+    this.persistNow()
+    return this.publicState()
+  }
+
+  async registerUpload(stream, { name, mime } = {}) {
+    const meta = await saveUpload({
+      workspace: this.state.room.workspace,
+      stream,
+      name,
+      mime,
+    })
+    this.pendingUploads.set(meta.id, meta)
+    return publicAttachment(meta)
+  }
+
+  resolveAttachmentIds(ids) {
+    const list = Array.isArray(ids) ? ids : []
+    if (list.length > 8) throw new WorkgroupError('workgroup/attachments', '一条消息最多附带 8 个文件')
+    const metas = []
+    for (const raw of list) {
+      const id = typeof raw === 'string' ? raw.trim() : ''
+      const meta = id === '' ? undefined : this.pendingUploads.get(id)
+      if (meta === undefined) throw new WorkgroupError('workgroup/attachments', '附件不存在或已过期，请重新拖入文件')
+      metas.push(meta)
+    }
+    const unique = []
+    const seen = new Set()
+    for (const meta of metas) {
+      if (seen.has(meta.id)) continue
+      seen.add(meta.id)
+      unique.push(meta)
+    }
+    return unique
+  }
+
+  findAttachment(id) {
+    const target = typeof id === 'string' ? id.trim() : ''
+    if (target === '') return null
+    for (let index = this.state.messages.length - 1; index >= 0; index -= 1) {
+      const message = this.state.messages[index]
+      const list = message.meta && Array.isArray(message.meta.attachments) ? message.meta.attachments : []
+      const hit = list.find(item => item !== null && typeof item === 'object' && item.id === target)
+      if (hit !== undefined) return hit
+    }
+    return null
+  }
+
+  async openAttachment(id) {
+    const meta = this.findAttachment(id)
+    if (meta === null) throw new WorkgroupError('workgroup/not-found', '找不到这个附件')
+    const workspace = this.state.room.workspace
+    const absolute = resolveUploadPath(workspace, meta.relPath)
+    const stat = await fs.promises.lstat(absolute)
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new WorkgroupError('workgroup/not-found', '附件不存在')
+    return { meta, path: absolute, stat }
+  }
+
+  geminiAttachmentPayloads(attachments) {
+    const workspace = this.state.room.workspace
+    return (Array.isArray(attachments) ? attachments : []).map((item) => {
+      const absolute = resolveUploadPath(workspace, item.relPath)
+      return {
+        id: item.id,
+        name: item.name,
+        kind: item.kind,
+        mime: item.mime,
+        size: item.size,
+        path: absolute,
+      }
+    })
+  }
+
+  async executeGemini({ system, prompt, attachments = [], model, timeoutMs = 180_000 }) {
+    const selectedModel = typeof model === 'string' && model.trim() !== '' ? model.trim() : this.geminiModel()
+    if (typeof this.geminiRequest === 'function') {
+      return await this.geminiRequest({ system, prompt, attachments, model: selectedModel, timeoutMs })
+    }
+    const apiKey = await this.resolveGeminiKey()
+    if (apiKey === null) throw new WorkgroupError('workgroup/gemini-key', 'Gemini 尚未配置 API Key')
+    return await generateGemini({
+      apiKey,
+      model: selectedModel,
+      system,
+      prompt,
+      attachments,
+      proxyUrl: resolveSystemProxy(),
+      timeoutMs,
+    })
+  }
+
+  enqueueGeminiTask(work) {
+    this.geminiPending += 1
+    this.bump()
+    const run = async () => {
+      this.geminiPending = Math.max(0, this.geminiPending - 1)
+      this.geminiActive += 1
+      this.bump()
+      try {
+        return await work()
+      } finally {
+        this.geminiActive = Math.max(0, this.geminiActive - 1)
+        this.bump()
+      }
+    }
+    const result = this.geminiQueue.then(run, run)
+    this.geminiQueue = result.catch(() => {})
+    return result
+  }
+
+  async waitForGeminiIdle() {
+    await this.geminiQueue.catch(() => {})
+  }
+
+  latestUserAttachments() {
+    for (let index = this.state.messages.length - 1; index >= 0; index -= 1) {
+      const message = this.state.messages[index]
+      if (message.author !== 'user' || message.recalled === true) continue
+      const list = message.meta && Array.isArray(message.meta.attachments) ? message.meta.attachments : []
+      if (list.length > 0) return list
+    }
+    return []
   }
 
   updateWorkerAgentToolsChecks() {
@@ -509,6 +725,7 @@ export class WorkgroupEngine {
     const setup = async (agentCtx) => {
       if (presets !== undefined && presetId !== null) await presets.mount(agentCtx, presetId)
       agentCtx.tools.register(createDispatchTool(this))
+      agentCtx.tools.register(createAskGeminiTool(this))
       agentCtx.tools.restrict({ allow: LEAD_ALLOWED_TOOLS })
       agentCtx.systemPrompt.section({
         name: 'workgroup:lead-role',
@@ -630,7 +847,7 @@ export class WorkgroupEngine {
       this.diag(`worker title pin skipped: ${String(error)}`)
     }
     this.updateWorkerAgentToolsChecks()
-    const unexpected = this.workerToolNames.filter(name => name !== 'workgroup_dispatch_codex' && !LEAD_ALLOWED_TOOLS.includes(name))
+    const unexpected = this.workerToolNames.filter(name => name !== 'workgroup_dispatch_codex' && name !== 'workgroup_ask_gemini' && !LEAD_ALLOWED_TOOLS.includes(name))
     if (unexpected.length > 0) {
       this.diag(`lead tool restriction did not take effect; unexpected tools: ${unexpected.join(', ')}`)
       this.workerAgent = null
@@ -745,24 +962,46 @@ export class WorkgroupEngine {
       })
   }
 
-  async sendUserMessage(text, via = 'window') {
+  async sendUserMessage(text, via = 'window', options = {}) {
     const raw = typeof text === 'string' ? text.trim() : ''
-    if (raw === '') throw new WorkgroupError('workgroup/empty', '消息不能为空')
+    const attachmentIds = Array.isArray(options?.attachments) ? options.attachments : []
+    if (raw === '' && attachmentIds.length === 0) throw new WorkgroupError('workgroup/empty', '消息不能为空')
     if (raw.length > MAX_RPC_TEXT) throw new WorkgroupError('workgroup/too-long', `消息过长（上限 ${MAX_RPC_TEXT} 字符）`)
-    const userMessage = this.addMessage({ author: 'user', kind: 'message', text: raw, meta: { via } })
+    if (!this.geminiKeyChecked && this.geminiConfigured === false) {
+      // Keep the legacy send path synchronous for callers/tests that rely on
+      // the message/task existing immediately; availability is refreshed in
+      // the background and on explicit key/config changes.
+      void this.refreshGeminiAvailability().catch((error) => this.diag(`gemini availability refresh failed: ${this.errorText(error)}`))
+    }
+    const attachments = this.resolveAttachmentIds(attachmentIds)
+    const meta = { via }
+    if (attachments.length > 0) meta.attachments = attachments.map(publicAttachment)
+    const userMessage = this.addMessage({ author: 'user', kind: 'message', text: raw, meta })
+    for (const attachment of attachments) this.pendingUploads.delete(attachment.id)
     const codexMentioned = /@codex\b/i.test(raw)
+    const geminiMentioned = /@gemini\b/i.test(raw)
     const leadMentioned = /@(deepseek|lead)\b/i.test(raw)
+    const mentions = [
+      ...(leadMentioned ? ['deepseek'] : []),
+      ...(codexMentioned ? ['codex'] : []),
+      ...(geminiMentioned ? ['gemini'] : []),
+    ]
+    const mediaKinds = new Set(['image', 'video', 'audio', 'pdf'])
+    const hasMedia = attachments.some(item => mediaKinds.has(item.kind))
 
-    if (codexMentioned && !leadMentioned) {
-      const body = raw.replace(/@codex\b/gi, ' ').replace(/^[\s，。,.!?！？:：;；]+/, '').trim()
+    if (codexMentioned && !leadMentioned && !geminiMentioned) {
+      const clean = raw.replace(/@codex\b/gi, ' ').replace(/^[\s，。,.!?！？:：;；]+/, '').trim()
+      let body = clean
+      if (body === '' && attachments.length > 0) body = `请查看用户随消息附带的 ${attachments.length} 个附件并处理。`
       if (body === '') {
-        this.addSystemStatus('请在 @codex 后面写上要交给它的任务内容。')
+        this.addSystemStatus('请在 @codex 后面写上要交给它的任务内容，或同时附带文件。')
         this.persistNow()
         return this.publicState()
       }
+      if (attachments.length > 0) body = `${body}\n\n${attachmentPromptLines(attachments, this.state.room.workspace).join('\n')}`
       const task = this.createCodexTask({
         body,
-        title: cleanTitle(body),
+        title: cleanTitle(clean || attachments.map(item => item.name).join('、') || body),
         source: 'user',
         round: 0,
         rootTaskId: null,
@@ -774,18 +1013,200 @@ export class WorkgroupEngine {
       return this.publicState()
     }
 
+    if (geminiMentioned && !leadMentioned && !codexMentioned) {
+      const clean = raw.replace(/@gemini\b/gi, ' ').replace(/^[\s，。,.!?！？:：;；]+/, '').trim()
+      if (clean === '' && attachments.length === 0) {
+        this.addSystemStatus('请在 @gemini 后面写上问题，或同时附带图片/视频/文件。')
+        this.persistNow()
+        return this.publicState()
+      }
+      if (!this.geminiConfigured) {
+        this.addSystemError('Gemini 尚未配置可用的 API Key。请在「模型与思考」里设置 Gemini API Key，或让 DeepSeek 领队先处理。')
+        this.persistNow()
+        return this.publicState()
+      }
+      this.startGeminiDirect({ userMessage, text: clean, attachments })
+      this.persistNow()
+      return this.publicState()
+    }
+
+    // No explicit mention, but a user-dropped image/video/audio/PDF is routed to
+    // Gemini's multimodal strength. Text-only files and plain text still go to
+    // the DeepSeek lead, who can consult Gemini or dispatch Codex.
+    if (mentions.length === 0 && hasMedia && this.geminiConfigured) {
+      this.startGeminiDirect({ userMessage, text: raw, attachments })
+      this.persistNow()
+      return this.publicState()
+    }
+
     const prompt = buildUserWakePrompt({
       text: raw,
       workspace: this.state.room.workspace,
       quotaLine: this.quotaLine(),
       taskSummary: this.taskSummary(),
       bothMentioned: codexMentioned && leadMentioned,
+      mentions,
+      attachments: attachments.map(publicAttachment),
       contexts: this.state.contexts,
     })
     this.enqueueWorkerWake(prompt, userMessage.id)
-    this.diag(`user message received (${userMessage.id})${codexMentioned && leadMentioned ? ' both-mentions' : ''}`)
+    this.diag(`user message received (${userMessage.id})${mentions.length > 1 ? ` mentions=${mentions.join('+')}` : ''}${attachments.length > 0 ? ` attachments=${attachments.length}` : ''}`)
     this.persistNow()
     return this.publicState()
+  }
+
+  startGeminiDirect({ userMessage, text, attachments = [] }) {
+    this.geminiError = null
+    const sourceId = userMessage.id
+    const workspace = this.state.room.workspace
+    const task = this.enqueueGeminiTask(async () => {
+      if (this.disposed || this.isMessageRecalled(sourceId)) return
+      try {
+        const prompt = buildGeminiUserPrompt({
+          text,
+          workspace,
+          attachments: attachments.map(publicAttachment),
+          contexts: this.state.contexts,
+        })
+        const result = await this.executeGemini({
+          system: GEMINI_ROLE_PROMPT,
+          prompt,
+          attachments: this.geminiAttachmentPayloads(attachments),
+          timeoutMs: 240_000,
+        })
+        if (this.disposed || this.isMessageRecalled(sourceId)) return
+        this.geminiError = null
+        const reply = this.addMessage({
+          author: 'gemini',
+          kind: 'message',
+          text: result.text,
+          meta: {
+            model: result.model ?? this.geminiModel(),
+            durationMs: result.durationMs ?? null,
+            source: 'direct',
+            userMessageId: sourceId,
+          },
+        })
+        this.diag(`gemini replied (${reply.id}) model=${result.model ?? this.geminiModel()}`)
+      } catch (error) {
+        if (this.disposed) return
+        this.geminiError = clip(this.errorText(error), 2_000)
+        this.addSystemError(`Gemini 分析失败：${this.geminiError}`)
+        this.diag(`gemini direct failed: ${this.errorText(error)}`)
+      } finally {
+        this.persistNow()
+      }
+    })
+    task.catch(() => {})
+    return task
+  }
+
+  startGeminiHandoff(entry) {
+    this.geminiError = null
+    const workspace = this.state.room.workspace
+    const task = this.enqueueGeminiTask(async () => {
+      if (this.disposed) return
+      try {
+        let transcript = ''
+        try { transcript = await fs.promises.readFile(entry.transcriptPath, 'utf8') } catch { transcript = '' }
+        const prompt = buildGeminiContextHandoffPrompt({
+          context: entry,
+          contexts: this.state.contexts.filter(item => item.id !== entry.id),
+          workspace,
+          transcript,
+        })
+        const result = await this.executeGemini({
+          system: GEMINI_ROLE_PROMPT,
+          prompt,
+          attachments: [],
+          timeoutMs: 300_000,
+        })
+        if (this.disposed) return
+        this.geminiError = null
+        this.addMessage({
+          author: 'gemini',
+          kind: 'message',
+          text: result.text,
+          meta: {
+            model: result.model ?? this.geminiModel(),
+            durationMs: result.durationMs ?? null,
+            contextId: entry.id,
+            handoff: true,
+          },
+        })
+        this.diag(`gemini handoff replied for context ${entry.id}`)
+      } catch (error) {
+        if (this.disposed) return
+        this.geminiError = clip(this.errorText(error), 2_000)
+        this.addSystemError(`Gemini 历史对话交接失败：${this.geminiError}`)
+        this.diag(`gemini handoff failed: ${this.errorText(error)}`)
+      } finally {
+        this.persistNow()
+      }
+    })
+    task.catch(() => {})
+    return task
+  }
+
+  attachmentsByIds(ids) {
+    const list = Array.isArray(ids) ? ids : []
+    const result = []
+    for (const raw of list) {
+      const id = typeof raw === 'string' ? raw.trim() : ''
+      if (id === '') continue
+      const meta = this.findAttachment(id)
+      if (meta === null) throw new WorkgroupError('workgroup/attachments', `找不到附件 ${id}`)
+      if (!result.some(item => item.id === id)) result.push(meta)
+    }
+    return result
+  }
+
+  async askGeminiFromLead({ question, attachmentIds } = {}) {
+    const text = typeof question === 'string' ? question.trim() : ''
+    if (text === '') throw new WorkgroupError('workgroup/empty', '请给 Gemini 一个具体问题')
+    if (!this.geminiKeyChecked && this.geminiConfigured === false) await this.refreshGeminiAvailability()
+    if (!this.geminiConfigured) throw new WorkgroupError('workgroup/gemini-key', 'Gemini 尚未配置 API Key')
+    const attachments = Array.isArray(attachmentIds) && attachmentIds.length > 0
+      ? this.attachmentsByIds(attachmentIds)
+      : this.latestUserAttachments()
+    const workspace = this.state.room.workspace
+    const prompt = buildGeminiAskPrompt({
+      question: text,
+      workspace,
+      attachments: attachments.map(publicAttachment),
+      contexts: this.state.contexts,
+    })
+    try {
+      const result = await this.enqueueGeminiTask(async () => {
+        const answer = await this.executeGemini({
+          system: GEMINI_ROLE_PROMPT,
+          prompt,
+          attachments: this.geminiAttachmentPayloads(attachments),
+          timeoutMs: 240_000,
+        })
+        this.geminiError = null
+        this.addMessage({
+          author: 'gemini',
+          kind: 'message',
+          text: answer.text,
+          meta: {
+            model: answer.model ?? this.geminiModel(),
+            durationMs: answer.durationMs ?? null,
+            askedByLead: true,
+            ...(attachments.length > 0 ? { attachments: attachments.map(publicAttachment) } : {}),
+          },
+        })
+        return answer
+      })
+      this.persistNow()
+      return result
+    } catch (error) {
+      const message = this.errorText(error)
+      this.geminiError = clip(message, 2_000)
+      this.addSystemError(`Gemini 分析失败：${this.geminiError}`)
+      this.persistNow()
+      throw new WorkgroupError('workgroup/gemini-failed', `Gemini 分析失败：${clip(message, 800)}`)
+    }
   }
 
   forceReviewText(task, result, round, maxRounds) {
@@ -889,7 +1310,7 @@ export class WorkgroupEngine {
     if (stat === null || !stat.isDirectory()) {
       throw new WorkgroupError('workgroup/invalid-workspace', `工作目录不存在或不是文件夹：${target}`)
     }
-    if (this.running !== null || this.workerAgent?.status === 'running') {
+    if (this.running !== null || this.workerAgent?.status === 'running' || this.geminiActive > 0 || this.geminiPending > 0) {
       throw new WorkgroupError('workgroup/busy', '工作组正在处理任务，请等待当前任务结束后再更换目录')
     }
     const active = this.state.tasks.filter(task => ACTIVE_TASK_STATUSES.has(task.status))
@@ -1001,19 +1422,26 @@ export class WorkgroupEngine {
 
   contextImportMessage(entry, { handoff, task }) {
     const sourceLabel = entry.source === 'codex' ? 'Codex' : 'DeepSeek'
-    const targetLabel = entry.target === 'codex' ? 'Codex' : 'DeepSeek 领队'
+    const labels = { deepseek: 'DeepSeek 领队', codex: 'Codex', gemini: 'Gemini' }
+    const targets = Array.isArray(entry.targets) && entry.targets.length > 0 ? entry.targets : [entry.target]
+    const targetLabel = targets.map(target => labels[target] ?? target).join('、')
     const lines = []
     lines.push(`已导入 ${sourceLabel} 历史对话「${entry.title}」到工作区：`)
     lines.push(`- 阅读版：${entry.transcriptRel}（${entry.userMessages} 条用户消息，${entry.assistantMessages} 条助手正文，${entry.toolCalls} 次工具调用）`)
     lines.push(`- 完整原始记录：${entry.rawRel}（${formatBytes(entry.rawBytes)}）`)
     if (entry.assetCount > 0) lines.push(`- 图片附件：${entry.assetCount} 个，已复制到同目录的 .assets 文件夹；具体路径见阅读版`)
     lines.push(`- 接手方：${targetLabel}`)
-    if (handoff && entry.target === 'deepseek') {
+    if (handoff && targets.includes('deepseek')) {
       lines.push('已通知 DeepSeek 领队先阅读并整理下一步建议（只读准备，不会改动文件；等你的下一步指令再执行）。')
-    } else if (handoff && task !== null && task !== undefined) {
+    }
+    if (handoff && targets.includes('gemini')) {
+      lines.push('已请 Gemini 并行独立阅读同一份上下文，重点补充多模态/长上下文观察和第二意见（只读准备，不会改文件）。')
+    }
+    if (handoff && targets.includes('codex') && task !== null && task !== undefined) {
       const waiting = task.status === 'waiting_quota' ? '（Codex 当前额度受限，已排队等待续跑）' : ''
       lines.push(`已交给 Codex 阅读并整理：任务 #${task.id.replace(/^task-/, '')}「${task.title}」（只读准备，不会改动文件；看完摘要再决定下一步）${waiting}`)
-    } else {
+    }
+    if (!handoff) {
       lines.push('未自动唤醒；下一次任务时 AI 会看到这份上下文。')
     }
     return lines.join('\n')
@@ -1029,6 +1457,7 @@ export class WorkgroupEngine {
     if (id === '') throw new WorkgroupError('workgroup/context-invalid', '缺少要导入的历史对话编号')
     const handoff = args.handoff !== false
     const workspace = this.state.room.workspace
+    if (!this.geminiKeyChecked && this.geminiConfigured === false) await this.refreshGeminiAvailability()
     const exported = await this.exportContextForImport({
       ctx: this.ctx,
       workspace,
@@ -1036,14 +1465,26 @@ export class WorkgroupEngine {
       id,
       workerSessionId: this.state.room.workerSessionId ?? undefined,
     })
-    const target = source === 'codex' ? 'deepseek' : 'codex'
+    const legacyTarget = source === 'codex' ? 'deepseek' : 'codex'
+    let targets
+    if (Array.isArray(args.targets)) {
+      const requested = args.targets.filter(item => item === 'deepseek' || item === 'codex' || item === 'gemini')
+      targets = ['deepseek', 'codex', 'gemini'].filter(target => requested.includes(target) && target !== source && (target !== 'gemini' || this.geminiConfigured))
+    } else if (handoff && this.geminiConfigured) {
+      targets = source === 'codex' ? ['deepseek', 'gemini'] : ['codex', 'gemini']
+    } else {
+      targets = [legacyTarget]
+    }
+    const target = targets[0] ?? legacyTarget
     const entry = {
       id: `ctx-${randomUUID()}`,
       source,
+      owner: source,
       sourceId: id,
       title: exported.title,
       cwd: exported.cwd ?? '',
       target,
+      targets,
       workspace,
       importedAt: exported.importedAt ?? nowMs(),
       transcriptPath: exported.transcriptPath,
@@ -1064,15 +1505,18 @@ export class WorkgroupEngine {
 
     let task = null
     let prompt = null
+    let geminiHandoff = false
     if (handoff) {
       entry.handoff = true
-      if (target === 'deepseek') {
+      if (targets.includes('deepseek')) {
         prompt = buildContextHandoffPrompt({
           context: entry,
           contexts: this.state.contexts.filter(item => item.id !== entry.id),
           workspace,
+          parallelGemini: targets.includes('gemini'),
         })
-      } else {
+      }
+      if (targets.includes('codex')) {
         task = this.createCodexTask({
           body: buildCodexHandoffBody({ context: entry, workspace }),
           title: `阅读交接上下文：DeepSeek 对话「${entry.title}」`,
@@ -1085,22 +1529,24 @@ export class WorkgroupEngine {
         })
         entry.handoffTaskId = task.id
       }
+      geminiHandoff = targets.includes('gemini')
     }
 
     this.addMessage({
       author: 'system',
       kind: 'status',
       text: this.contextImportMessage(entry, { handoff, task }),
-      meta: { contextId: entry.id, source, target },
+      meta: { contextId: entry.id, source, target, targets },
     })
     this.bump()
     this.persistNow()
 
-    if (handoff && target === 'deepseek' && prompt !== null) {
+    if (handoff && prompt !== null) {
       this.enqueueWorkerWake(prompt)
     }
     if (task !== null) this.schedulePump()
-    this.diag(`imported ${source} context ${entry.sourceId}: ${exported.title} (${entry.rawBytes} raw bytes) handoff=${String(handoff)}`)
+    if (geminiHandoff) this.startGeminiHandoff(entry)
+    this.diag(`imported ${source} context ${entry.sourceId}: ${exported.title} (${exported.rawBytes} raw bytes) handoff=${String(handoff)} targets=${targets.join('+')}`)
     return this.publicState()
   }
 
@@ -1169,6 +1615,17 @@ export class WorkgroupEngine {
         config: codex.config,
         models: codex.models,
         warnings: codex.warnings,
+      },
+      gemini: {
+        current: { model: this.geminiModel() },
+        configured: this.geminiConfigured,
+        models: this.geminiModels.map((model) => ({
+          id: model.id,
+          name: model.name,
+          description: model.description ?? '',
+          efforts: Array.isArray(model.efforts) ? model.efforts : [],
+        })),
+        warnings: this.geminiConfigured ? [] : ['Gemini 尚未配置 API Key；请在模型卡片里设置，或在 AI Studio 创建后写入 DSH 凭据。'],
       },
     }
   }
@@ -1274,10 +1731,28 @@ export class WorkgroupEngine {
     return this.publicState()
   }
 
+  setGeminiModel(args = {}) {
+    if (this.geminiActive > 0) {
+      throw new WorkgroupError('workgroup/busy', 'Gemini 正在分析消息，请稍后再切换模型')
+    }
+    const model = typeof args.model === 'string' ? args.model.trim() : ''
+    if (model === '') throw new WorkgroupError('workgroup/model-invalid', '缺少 Gemini 模型 ID')
+    const known = this.geminiModels.find(item => item.id === model)
+    if (known === undefined) throw new WorkgroupError('workgroup/model-unavailable', `Gemini 模型不可用：${model}`)
+    this.state.settings.geminiModel = known.id
+    this.geminiError = null
+    this.addSystemStatus(`Gemini 模型已切换：${known.name}（${known.id}）`)
+    this.bump()
+    this.persistNow()
+    this.diag(`gemini model selected: ${known.id}`)
+    return this.publicState()
+  }
+
   async setModel(args = {}) {
     const target = args.target
     if (target === 'lead' || target === 'deepseek') return this.setLeadModel(args)
     if (target === 'codex') return this.setCodexModel(args)
+    if (target === 'gemini') return this.setGeminiModel(args)
     throw new WorkgroupError('workgroup/model-target', '未知的模型切换目标')
   }
 
@@ -1755,6 +2230,10 @@ export class WorkgroupEngine {
           reasoningEffort: codexSelection.current.reasoningEffort ?? '',
           explicit: codexSelection.explicit,
         },
+        gemini: {
+          model: this.geminiModel(),
+          explicit: true,
+        },
       },
       quota: {
         limited: codexLimited,
@@ -1786,6 +2265,7 @@ export class WorkgroupEngine {
           model: codexSelection.current.model,
           reasoningEffort: codexSelection.current.reasoningEffort ?? '',
         },
+        gemini: this.geminiMember(),
       },
       messages: this.state.messages.slice(-300),
       tasks: this.state.tasks.slice(-40).map(task => this.publicTask(task)),
@@ -1795,6 +2275,8 @@ export class WorkgroupEngine {
         sourceId: context.sourceId,
         title: context.title,
         target: context.target,
+        targets: Array.isArray(context.targets) ? context.targets : [context.target],
+        owner: context.owner ?? context.source,
         importedAt: context.importedAt,
         transcriptRel: context.transcriptRel,
         rawRel: context.rawRel,
@@ -1816,20 +2298,23 @@ export class WorkgroupEngine {
   describe(limit = 12) {
     const n = Math.max(1, Math.min(30, Number.isFinite(limit) ? Math.floor(limit) : 12))
     const state = this.publicState()
-    const authorLabel = { user: '用户', deepseek: 'DeepSeek 领队', codex: 'Codex', system: '系统' }
+    const authorLabel = { user: '用户', deepseek: 'DeepSeek 领队', codex: 'Codex', gemini: 'Gemini', system: '系统' }
     const deepseek = state.members.deepseek
     const codex = state.members.codex
+    const gemini = state.members.gemini
     const lines = []
     lines.push(`Codex 工作组「${state.room.name}」`)
     lines.push(`工作目录：${state.room.workspace}`)
     lines.push(`DeepSeek 领队：${deepseek.status}${deepseek.error ? `（${deepseek.error}）` : ''}，队列 ${deepseek.queued}，模型 ${deepseek.provider}/${deepseek.model}${deepseek.reasoningEffort ? `（思考强度 ${effortLabel(deepseek.reasoningEffort)}）` : ''}`)
     lines.push(`Codex：${codex.status}${codex.activeTaskId ? `，正在处理 ${codex.activeTaskId}` : ''}，等待/排队 ${codex.queued}${state.quota.limited ? `，额度预计 ${state.quota.resetLabel} 恢复` : ''}${codex.model ? `，模型 ${codex.model}${codex.reasoningEffort ? `（${effortLabel(codex.reasoningEffort)}）` : ''}` : ''}`)
+    lines.push(`Gemini：${gemini.status}${gemini.configured ? '' : '（未配置 API Key）'}${gemini.queued > 0 ? `，排队 ${gemini.queued}` : ''}，模型 ${gemini.model}${gemini.error ? `（${clip(String(gemini.error), 240)}）` : ''}`)
     if (codex.executableError) lines.push(`Codex 程序：${codex.executableError}`)
     else if (codex.executable) lines.push(`Codex 程序：${codex.executable}`)
     if (state.runtime.workerTools.length > 0) lines.push(`领队可见工具：${state.runtime.workerTools.join(', ')}`)
     if (state.contexts.length > 0) {
       const latest = state.contexts[state.contexts.length - 1]
-      const direction = latest.source === 'codex' ? 'Codex → DeepSeek' : 'DeepSeek → Codex'
+      const labels = { codex: 'Codex', deepseek: 'DeepSeek', gemini: 'Gemini' }
+      const direction = `${labels[latest.source] ?? latest.source} → ${(latest.targets ?? [latest.target]).map(target => labels[target] ?? target).join('、')}`
       lines.push(`已导入历史对话：${state.contexts.length} 份（最近：${direction}「${clip(latest.title, 80)}」）`)
     }
     const recentTasks = state.tasks.slice(-8)
@@ -1857,9 +2342,13 @@ export class WorkgroupEngine {
       case 'state':
         return this.publicState()
       case 'send':
-        return this.sendUserMessage(args.text, 'window')
+        return this.sendUserMessage(args.text, 'window', { attachments: args.attachments })
       case 'recallMessage':
         return this.recallMessage(args.messageId)
+      case 'setGeminiKey':
+        return this.setGeminiKey(args.apiKey)
+      case 'clearGeminiKey':
+        return this.clearGeminiKey()
       case 'setWorkspace':
         return this.setWorkspace(args.workspace)
       case 'setSettings':

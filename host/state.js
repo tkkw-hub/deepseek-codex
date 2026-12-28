@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-export const STATE_VERSION = 1
+export const STATE_VERSION = 2
 export const MAX_MESSAGES = 600
 export const MAX_TASKS = 80
 export const MAX_CONTEXTS = 40
@@ -48,6 +48,7 @@ export function createDefaultState({ workspace, roomName, workerPreset }) {
       leadReasoningEffort: '',
       codexModel: '',
       codexReasoningEffort: '',
+      geminiModel: 'gemini-3.5-flash',
       quotaRetryFallbackMs: 30 * 60_000,
       codexTimeoutMs: 30 * 60_000,
       maxAutoReviewRounds: 2,
@@ -99,9 +100,10 @@ export function normalizeState(state, defaults) {
     ? state.settings.codexSandbox
     : settings.codexSandbox
   state.settings.codexExecutable = typeof state.settings.codexExecutable === 'string' ? state.settings.codexExecutable : ''
-  for (const field of ['leadProvider', 'leadModel', 'leadReasoningEffort', 'codexModel', 'codexReasoningEffort']) {
+  for (const field of ['leadProvider', 'leadModel', 'leadReasoningEffort', 'codexModel', 'codexReasoningEffort', 'geminiModel']) {
     state.settings[field] = typeof state.settings[field] === 'string' ? state.settings[field].trim() : ''
   }
+  if (state.settings.geminiModel === '') state.settings.geminiModel = settings.geminiModel
   state.settings.quotaRetryFallbackMs = Number.isFinite(state.settings.quotaRetryFallbackMs) && state.settings.quotaRetryFallbackMs >= 60_000
     ? state.settings.quotaRetryFallbackMs
     : settings.quotaRetryFallbackMs
@@ -120,9 +122,25 @@ export function normalizeState(state, defaults) {
   for (const context of state.contexts) {
     if (typeof context.id !== 'string' || context.id === '') context.id = `ctx-${Math.random().toString(36).slice(2, 10)}`
     context.source = context.source === 'codex' ? 'codex' : 'deepseek'
-    context.target = context.target === 'codex' || context.target === 'deepseek'
-      ? context.target
-      : (context.source === 'codex' ? 'deepseek' : 'codex')
+    context.owner = context.owner === 'codex' || context.owner === 'deepseek' || context.owner === 'gemini'
+      ? context.owner
+      : context.source
+    const validTargets = ['codex', 'deepseek', 'gemini']
+    const fallbackTarget = context.source === 'codex' ? 'deepseek' : 'codex'
+    const rawTargets = Array.isArray(context.targets)
+      ? context.targets.filter(target => validTargets.includes(target))
+      : []
+    if (rawTargets.length === 0) {
+      const legacyTarget = context.target === 'codex' || context.target === 'deepseek'
+        ? context.target
+        : fallbackTarget
+      rawTargets.push(legacyTarget)
+    }
+    // Keep every old target list unique and in canonical member order. `target`
+    // remains the legacy primary receiver for older readers/tools.
+    const order = ['deepseek', 'codex', 'gemini']
+    context.targets = order.filter(target => rawTargets.includes(target))
+    context.target = context.targets[0] ?? fallbackTarget
     context.title = textOr(context.title, '导入的历史对话')
     context.cwd = typeof context.cwd === 'string' ? context.cwd : ''
     context.workspace = typeof context.workspace === 'string' ? context.workspace : ''
@@ -150,7 +168,7 @@ export function normalizeState(state, defaults) {
     if (!Number.isFinite(message.seq)) message.seq = 0
     if (!Number.isFinite(message.time)) message.time = Date.now()
     if (typeof message.id !== 'string') message.id = `legacy-${Math.random().toString(36).slice(2, 10)}`
-    if (!['user', 'deepseek', 'codex', 'system'].includes(message.author)) message.author = 'system'
+    if (!['user', 'deepseek', 'codex', 'gemini', 'system'].includes(message.author)) message.author = 'system'
     if (typeof message.kind !== 'string') message.kind = 'message'
     if (typeof message.text !== 'string') message.text = ''
     if (message.recalled === true) {
@@ -166,6 +184,21 @@ export function normalizeState(state, defaults) {
     } else {
       delete message.recalled
       delete message.recalledAt
+    }
+    if (message.recalled !== true && message.meta !== null && typeof message.meta === 'object' && Array.isArray(message.meta.attachments)) {
+      const rows = message.meta.attachments.filter(item => item !== null && typeof item === 'object'
+        && typeof item.id === 'string' && typeof item.relPath === 'string' && typeof item.name === 'string')
+      if (rows.length === 0) delete message.meta.attachments
+      else {
+        message.meta.attachments = rows.map(item => ({
+          id: item.id,
+          name: item.name,
+          kind: ['image', 'video', 'audio', 'pdf', 'text', 'file'].includes(item.kind) ? item.kind : 'file',
+          mime: typeof item.mime === 'string' ? item.mime : 'application/octet-stream',
+          size: Number.isFinite(item.size) ? Math.max(0, Math.floor(item.size)) : 0,
+          relPath: item.relPath,
+        }))
+      }
     }
   }
   state.messages.sort((a, b) => a.seq - b.seq)

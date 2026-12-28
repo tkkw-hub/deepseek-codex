@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { EventEmitter } from 'node:events'
-import { PassThrough } from 'node:stream'
+import { PassThrough, Readable } from 'node:stream'
 
 import { detectQuotaLimit, quotaResumeAt } from '../host/quota.js'
 import { runCodex } from '../host/codex.js'
@@ -25,6 +25,8 @@ import {
   buildCodexHandoffBody, buildCodexPrompt, buildContextHandoffPrompt, buildUserWakePrompt, contextBriefingLines,
 } from '../host/prompts.js'
 import { bridgeToolEligibility } from '../index.js'
+import { classifyUpload, resolveUploadPath, sanitizeUploadName } from '../host/uploads.js'
+import { buildGeminiContextHandoffPrompt } from '../host/prompts.js'
 
 const OK = (name) => console.log(`ok - ${name}`)
 
@@ -334,6 +336,18 @@ function makeEngine(options = {}) {
   engine.reviewPrompts = []
   engine.enqueueWorkerWake = (prompt) => { engine.reviewPrompts.push(prompt) }
   return { engine, dir, codexHome }
+}
+
+function enableGemini(engine, reply = 'Gemini 回复') {
+  engine.geminiConfigured = true
+  engine.geminiKeyChecked = true
+  engine.geminiRequests = []
+  engine.geminiRequest = async (payload) => {
+    engine.geminiRequests.push(payload)
+    const text = typeof reply === 'function' ? await reply(payload) : reply
+    return { text, model: payload.model ?? 'gemini-3.5-flash', durationMs: 12, finishReason: 'STOP' }
+  }
+  return engine
 }
 
 function makeTask(engine, id, extra = {}) {
@@ -831,5 +845,196 @@ OK('recalling a queued @codex message cancels its task; a running task blocks re
   }
 }
 OK('pending lead wake is skipped when its message is recalled')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    const work = path.join(dir, 'work')
+    fs.mkdirSync(work, { recursive: true })
+    engine.state.room.workspace = work
+    enableGemini(engine, (payload) => payload.attachments.length > 0 ? 'Gemini 看到了附图。' : 'Gemini 的第二意见。')
+
+    const classified = classifyUpload('../../evil.mp4', 'application/octet-stream')
+    assert.equal(classified.kind, 'video')
+    assert.equal(sanitizeUploadName('../../evil.mp4'), 'evil.mp4')
+    assert.throws(() => resolveUploadPath(work, '../outside.txt'), /不合法/)
+
+    const upload = await engine.registerUpload(Readable.from([Buffer.from('fake-png-bytes')]), { name: 'screen.png', mime: 'image/png' })
+    assert.equal(upload.kind, 'image')
+    assert.ok(fs.existsSync(path.join(work, upload.relPath)))
+    await engine.sendUserMessage('帮我看看这张图', 'window', { attachments: [upload.id] })
+    await engine.waitForGeminiIdle()
+    assert.equal(engine.reviewPrompts.length, 0)
+    assert.equal(engine.geminiRequests.length, 1)
+    assert.equal(engine.geminiRequests[0].attachments.length, 1)
+    assert.match(engine.geminiRequests[0].system, /Gemini 成员/)
+    assert.match(engine.geminiRequests[0].prompt, /用户随消息附带的文件/)
+    assert.ok(fs.existsSync(engine.geminiRequests[0].attachments[0].path))
+    const userWithImage = engine.state.messages.filter(message => message.author === 'user').at(-1)
+    assert.equal(userWithImage.meta.attachments[0].id, upload.id)
+    const geminiReply = engine.state.messages.filter(message => message.author === 'gemini').at(-1)
+    assert.equal(geminiReply.text, 'Gemini 看到了附图。')
+    assert.equal(geminiReply.meta.model, 'gemini-3.5-flash')
+    assert.equal(engine.geminiMember().status, 'idle')
+
+    await engine.sendUserMessage('@gemini 给个第二意见', 'window')
+    await engine.waitForGeminiIdle()
+    assert.equal(engine.geminiRequests.length, 2)
+    assert.equal(engine.reviewPrompts.length, 0)
+
+    await engine.sendUserMessage('普通文本问题', 'window')
+    assert.equal(engine.reviewPrompts.length, 1)
+    assert.match(engine.reviewPrompts[0], /普通文本问题/)
+    assert.equal(engine.geminiRequests.length, 2)
+
+    const notes = await engine.registerUpload(Readable.from([Buffer.from('hello attachment')]), { name: 'notes.txt', mime: 'text/plain' })
+    await engine.sendUserMessage('@codex 读附件', 'window', { attachments: [notes.id] })
+    assert.equal(engine.state.tasks.length, 1)
+    assert.match(engine.state.tasks[0].body, /notes\.txt/)
+    assert.match(engine.state.tasks[0].body, new RegExp(notes.id))
+    const codexUser = engine.state.messages.filter(message => message.author === 'user').at(-1)
+    engine.recallMessage(codexUser.id)
+    assert.equal(codexUser.recalled, true)
+    assert.equal(codexUser.meta.attachments, undefined)
+    await assert.rejects(() => engine.openAttachment(notes.id), /找不到/)
+
+    const leadImage = await engine.registerUpload(Readable.from([Buffer.from('lead-image')]), { name: 'chart.jpg', mime: 'image/jpeg' })
+    await engine.sendUserMessage('@deepseek 看下这张图', 'window', { attachments: [leadImage.id] })
+    assert.equal(engine.reviewPrompts.length, 2)
+    assert.match(engine.reviewPrompts[1], new RegExp(leadImage.id))
+    const asked = await engine.askGeminiFromLead({ question: '请描述这张图的趋势', attachmentIds: [leadImage.id] })
+    assert.equal(asked.text, 'Gemini 看到了附图。')
+    assert.equal(engine.geminiRequests.length, 3)
+    assert.equal(engine.geminiRequests[2].attachments[0].id, leadImage.id)
+    const leadAskedReply = engine.state.messages.filter(message => message.author === 'gemini' && message.meta.askedByLead === true).at(-1)
+    assert.match(leadAskedReply.text, /Gemini 看到了附图/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('Gemini routing, attachments, upload staging and lead consultation')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    const work = path.join(dir, 'work')
+    fs.mkdirSync(work, { recursive: true })
+    engine.state.room.workspace = work
+    enableGemini(engine, (payload) => `Gemini read: ${payload.prompt.includes('CODEX-TRANSCRIPT') ? 'codex' : 'deepseek'}`)
+    engine.exportContextForImport = async ({ source, id }) => {
+      const title = `${source} 历史项目`
+      const transcriptPath = path.join(work, `${source}-${id}.md`)
+      fs.writeFileSync(transcriptPath, `# ${title}\n\n${source === 'codex' ? 'CODEX-TRANSCRIPT' : 'DEEPSEEK-TRANSCRIPT'}\n`, 'utf8')
+      return {
+        source, sourceId: id, title, cwd: work, importedAt: Date.now(),
+        transcriptPath,
+        rawPath: `${transcriptPath}.raw`,
+        transcriptRel: `.workgroup/contexts/${source}-${id}.md`,
+        rawRel: `.workgroup/contexts/${source}-${id}.raw`,
+        userMessages: 1, assistantMessages: 1, toolCalls: 0, toolOutputs: 0,
+        transcriptBytes: 64, rawBytes: 64, assetCount: 0,
+      }
+    }
+
+    await engine.importContext({ source: 'codex', id: 'c1', handoff: true })
+    await engine.waitForGeminiIdle()
+    const first = engine.state.contexts.at(-1)
+    assert.deepEqual(first.targets, ['deepseek', 'gemini'])
+    assert.equal(first.target, 'deepseek')
+    assert.equal(engine.state.tasks.length, 0)
+    assert.equal(engine.reviewPrompts.length, 1)
+    assert.match(engine.reviewPrompts[0], /Gemini 也在并行独立阅读/)
+    assert.equal(engine.geminiRequests.length, 1)
+    assert.match(engine.geminiRequests[0].prompt, /CODEX-TRANSCRIPT/)
+    assert.match(engine.geminiRequests[0].prompt, /只读/)
+    const firstStatus = engine.state.messages.find(message => message.kind === 'status' && message.meta?.contextId === first.id)
+    assert.match(firstStatus.text, /已通知 DeepSeek 领队/)
+    assert.match(firstStatus.text, /已请 Gemini 并行独立阅读/)
+    assert.match(firstStatus.text, /DeepSeek 领队、Gemini/)
+    const firstGemini = engine.state.messages.filter(message => message.author === 'gemini').at(-1)
+    assert.equal(firstGemini.meta.contextId, first.id)
+    assert.equal(firstGemini.meta.handoff, true)
+
+    await engine.importContext({ source: 'deepseek', id: 'd1', handoff: true })
+    await engine.waitForGeminiIdle()
+    const second = engine.state.contexts.at(-1)
+    assert.deepEqual(second.targets, ['codex', 'gemini'])
+    assert.equal(second.target, 'codex')
+    assert.equal(engine.state.tasks.length, 1)
+    assert.equal(engine.state.tasks[0].kind, 'handoff')
+    assert.equal(engine.state.tasks[0].sandboxMode, 'read-only')
+    assert.equal(engine.reviewPrompts.length, 1)
+    assert.equal(engine.geminiRequests.length, 2)
+    assert.match(engine.geminiRequests[1].prompt, /DEEPSEEK-TRANSCRIPT/)
+
+    await engine.importContext({ source: 'codex', id: 'c2', handoff: false })
+    await engine.waitForGeminiIdle()
+    const third = engine.state.contexts.at(-1)
+    assert.deepEqual(third.targets, ['deepseek'])
+    assert.equal(engine.geminiRequests.length, 2)
+    assert.equal(engine.reviewPrompts.length, 1)
+    const thirdStatus = engine.state.messages.find(message => message.kind === 'status' && message.meta?.contextId === third.id)
+    assert.match(thirdStatus.text, /未自动唤醒/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('importing context activates both non-source AIs (DeepSeek/Codex + Gemini)')
+
+{
+  const { engine, dir } = makeEngine()
+  try {
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    enableGemini(engine, async () => { await gate; return '迟到的 Gemini 回复' })
+    await engine.sendUserMessage('@gemini 这条会被撤回', 'window')
+    const user = engine.state.messages.filter(message => message.author === 'user').at(-1)
+    engine.recallMessage(user.id)
+    release()
+    await engine.waitForGeminiIdle()
+    assert.equal(engine.state.messages.filter(message => message.author === 'gemini').length, 0)
+    assert.equal(user.recalled, true)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('recalled user message suppresses a queued/in-flight Gemini direct reply')
+
+{
+  let stored = null
+  const calls = []
+  const credentials = {
+    resolve: async (ref) => ref === 'GEMINI_API_KEY' && stored !== null ? { value: stored, source: 'stored' } : undefined,
+    set: async (ref, value) => { calls.push(`set:${ref}`); stored = value },
+    unset: async (ref) => { calls.push(`unset:${ref}`); stored = null },
+  }
+  const { engine, dir } = makeEngine({ services: { credentials } })
+  try {
+    assert.equal(engine.geminiConfigured, false)
+    await engine.refreshGeminiAvailability()
+    assert.equal(engine.geminiConfigured, false)
+    const state = await engine.setGeminiKey('test-secret-key-value')
+    assert.equal(engine.geminiConfigured, true)
+    assert.deepEqual(calls, ['set:GEMINI_API_KEY'])
+    assert.equal(JSON.stringify(state).includes('test-secret-key-value'), false)
+    assert.equal(JSON.stringify(engine.state).includes('test-secret-key-value'), false)
+    const options = await engine.modelOptions()
+    assert.equal(options.gemini.current.model, 'gemini-3.5-flash')
+    assert.ok(options.gemini.models.some(model => model.id === 'gemini-3.5-flash'))
+    engine.geminiError = '上一次模型调用失败'
+    await engine.setModel({ target: 'gemini', model: 'gemini-4-neon' })
+    assert.equal(engine.state.settings.geminiModel, 'gemini-4-neon')
+    assert.equal(engine.geminiError, null)
+    assert.equal(engine.publicState().models.gemini.model, 'gemini-4-neon')
+    await assert.rejects(() => engine.setModel({ target: 'gemini', model: 'no-such-model' }), /不可用/)
+    await engine.clearGeminiKey()
+    assert.equal(engine.geminiConfigured, false)
+    assert.deepEqual(calls, ['set:GEMINI_API_KEY', 'unset:GEMINI_API_KEY'])
+    assert.equal(engine.publicState().members.gemini.status, 'unconfigured')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+OK('Gemini key is stored via DSH credentials and never exposed; model switching works')
 
 console.log('all workgroup tests passed')

@@ -41,7 +41,7 @@ npm test
 node tests/run-tests.mjs
 ```
 
-当前测试覆盖 20 个场景（见 `run-tests.mjs`），全部是离线、零依赖的：
+当前测试覆盖 24 个场景（见 `run-tests.mjs`），全部是离线、零依赖的：
 
 - `quota.js` 的额度文本解析与恢复时间；
 - 桥接工具准入规则；
@@ -50,12 +50,13 @@ node tests/run-tests.mjs
 - `runCodex` 的 fake 子进程：成功 JSONL、额度失败、空结果、`--model`/`--effort persistent` 参数；
 - engine 的自动审查、额度等待/自动续跑、自动复查上限、领队派单血缘；
 - worker 启动瞬时失败后的重试；
-- 上下文导入（only import / handoff 到 DeepSeek / handoff 到 Codex）；
+- 上下文导入（only import / handoff 到 DeepSeek / handoff 到 Codex / 同时激活 DeepSeek+Gemini 或 Codex+Gemini）；
 - Codex 配置/模型目录解析、`persistent` 校验与只读降级；
 - DSH 模型目录与领队/Codex 切换校验；
-- 消息撤回：正文/元数据清除、归属校验、排队中的 `@codex` 任务取消、运行中任务拒绝、未送达领队唤醒跳过。
+- 消息撤回：正文/元数据清除、归属校验、排队中的 `@codex` 任务取消、运行中任务拒绝、未送达领队唤醒跳过、撤回抑制 Gemini 直接回复；
+- 三模型路由、Gemini 直接/领队咨询、附件上传与暂存、路径安全、Gemini 凭据写入不回显、Gemini 模型切换。
 
-测试使用临时目录、假 Codex 进程和假 LLM，不需要也不应连接真实 Codex 账号或读取真实历史。修改状态机、模型、导入或额度逻辑时，请在 `tests/run-tests.mjs` 中添加对应测试。
+测试使用临时目录、假 Codex 进程、假 LLM 和假 Gemini 请求（`engine.geminiRequest`），不需要也不应连接真实 Codex/Gemini API 或读取真实历史。修改状态机、模型、导入、附件或额度逻辑时，请在 `tests/run-tests.mjs` 中添加对应测试。`client.js` 的拖拽/预览/模型卡片表单没有 DOM 测试框架；改动后需要在真实 DSH 页面做手工 E2E。
 
 ## 本地安装与重载
 
@@ -114,6 +115,16 @@ Get-Content "$env:USERPROFILE\.dsh\codex-workgroup\logs\plugin.log" -Tail 80
 4. 测试额度自动续跑时，可以使用 `tests/fixtures/fake-codex.cs` 编译出的假 Codex（通过 `CODEX_CLI_PATH` 或 `codexExecutable` 指向它），避免消耗真实 Codex 额度；该夹具第一次报告额度限制，第二次成功。
 5. 测试模型切换时，优先在测试会话中使用小模型/低成本模型；测试完恢复原选择。
 6. 测试上下文导入时，使用无害的短对话；不要导入真实敏感项目做首次验证。
+7. 测试 Gemini 时，在「模型与思考」保存 AI Studio API Key，先用默认 `gemini-3.5-flash`：发送 `@gemini 回复两个字的确认`，再拖入一张小图片/短视频验证附件；测试 API Key 不要写入仓库或聊天。若在受限网络，确认系统代理或 `HTTPS_PROXY` 可用。
+8. 测试上下文双激活时，准备短 Codex/DeepSeek 历史并导入：Codex 来源应同时出现 DeepSeek 领队和 Gemini 的只读阅读结果，DeepSeek 来源应同时出现 Codex 只读交接任务和 Gemini 的独立阅读结果。
+9. 测试拖拽附件时，验证图片缩略图/视频播放/文件卡片、点击打开、撤回后附件引用消失，以及 `.workgroup/uploads/` 中文件仍在（当前不自动清理）。
+
+### Gemini 调试
+
+- 直接验证 API/代理/Key：用 DSH Node 运行 `host/gemini.js` 的 `generateGemini()`（Key 从本机凭据或临时文件读取，不要打印到终端）。
+- 插件日志中应出现 `gemini availability: configured`；配置缺失时为 `not configured`。
+- 401 通常是 Key 无效/新授权 Key 尚未激活；403 检查 Generative Language API/地区；429 检查免费层级或 AI Pro API credits/Prepay 账单；网络失败检查代理。
+- Gemini 调用串行执行（`ctx.geminiQueue`）；一次分析中不要重复点击发送。`workgroup_ask_gemini` 工具会等待结果并返回领队。
 
 ## 修改指南
 
@@ -157,14 +168,14 @@ Get-Content "$env:USERPROFILE\.dsh\codex-workgroup\logs\plugin.log" -Tail 80
 
 1. 运行 `npm test`，确认全部通过。
 2. 手工在 DSH 中验证：插件加载、侧栏出现、领队可用、Codex 任务/审查、模型切换，以及你改动的具体功能。
-3. 更新 `package.json` 版本号（当前 `0.2.0`）、`CHANGELOG.md`；如果支持新的 DSH 版本范围，更新 `engines.dsh`。
+3. 更新 `package.json` 版本号（当前 `0.3.0`）、`CHANGELOG.md`；如果支持新的 DSH 版本范围，更新 `engines.dsh`。
 4. 检查 `package.json` 的 `files` 是否包含所有运行时/文档资源（`host`、`docs`、`LICENSE` 等），并确认 `exports` 的 `./locale/*.json` 与 `./icon` 仍有效。
 5. 发布前安全检查：
    - 没有把个人工作目录写入 `cordis.patch.yml`；
    - 没有 `.workgroup/`、`state.json`、`logs/`、真实对话、Token、Cookie 或本机路径；
    - 没有把测试用临时数据或构建产物提交；
    - `LICENSE` 年份/署名符合你的意愿。
-6. 创建 git tag（如 `v0.2.0`）和 GitHub Release；Release 说明可以直接引用 CHANGELOG。
+6. 创建 git tag（如 `v0.3.0`）和 GitHub Release；Release 说明可以直接引用 CHANGELOG。
 
 当前仓库不包含 CI workflow；如果希望每次 push 自动跑测试，可在 `.github/workflows/` 中添加一个 Node 24 的工作流执行 `node tests/run-tests.mjs`。Windows 工作流与本地验证环境一致；Linux runner 尚未验证。
 

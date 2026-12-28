@@ -9,13 +9,14 @@ window.__ModuleLoader__.load({
     const zh = {
       'panel.title': '工作组',
       'page.title.fallback': 'Codex 工作组',
-      'page.subtitle': 'DeepSeek × Codex 协作窗口',
+      'page.subtitle': 'DeepSeek × Codex × Gemini 协作窗口',
       'page.loading': '正在连接工作组…',
       'page.reconnect': '连接暂时中断，正在重试…',
       'page.retry': '重试',
       'author.you': '我',
       'author.deepseek': 'DeepSeek',
       'author.codex': 'Codex',
+      'author.gemini': 'Gemini',
       'author.system': '系统',
       'role.lead': '领队',
       'assistant.messages': '工作群消息',
@@ -23,6 +24,7 @@ window.__ModuleLoader__.load({
       'status.working': '工作中',
       'status.starting': '启动中',
       'status.error': '异常',
+      'status.unconfigured': '未配置',
       'status.offline': '离线',
       'status.limited': '额度受限',
       'status.queued': '排队',
@@ -36,6 +38,7 @@ window.__ModuleLoader__.load({
       'banner.quota.fallbackManual': 'Codex 额度受限，未解析到明确恢复时间；自动续跑已关闭，预计约 {time} 后再试。',
       'banner.deepseekError': 'DeepSeek 领队暂时不可用：{error}',
       'banner.codexExecutable': '找不到可用的 Codex 程序：{error}',
+      'banner.geminiError': 'Gemini 暂时不可用：{error}',
       'tasks.title': '任务',
       'tasks.empty': '还没有 Codex 任务。复杂任务会由领队交给 Codex。',
       'tasks.retry': '重试',
@@ -70,13 +73,13 @@ window.__ModuleLoader__.load({
       'sandbox.danger-full-access': '完全访问（谨慎）',
       'settings.busy': '正在保存…',
       'import.title': '导入历史对话',
-      'import.summary': '把一段原有 Codex 或 DeepSeek 对话完整导入工作区，让另一位 AI 先阅读并准备接手下一步。',
+      'import.summary': '把一段原有 Codex 或 DeepSeek 对话完整导入工作区，让其余 AI（含 Gemini）先阅读并准备接手下一步。',
       'import.open': '选择对话',
       'import.collapse': '收起',
       'import.tab.codex': 'Codex 对话',
       'import.tab.deepseek': 'DeepSeek 对话',
-      'import.hint.codex': '选中 Codex 对话 → 导出到工作区，交给 DeepSeek 领队先阅读并准备接手（只列出本机仍有原始记录的对话）。',
-      'import.hint.deepseek': '选中 DeepSeek 对话 → 导出到工作区，交给 Codex 先阅读并准备接手（只列出 DSH 侧边栏可见的用户会话）。',
+      'import.hint.codex': '选中 Codex 对话 → 导出到工作区，交给 DeepSeek 领队和 Gemini 先阅读并准备接手（只列出本机仍有原始记录的对话）。',
+      'import.hint.deepseek': '选中 DeepSeek 对话 → 导出到工作区，交给 Codex 和 Gemini 先阅读并准备接手（只列出 DSH 侧边栏可见的用户会话）。',
       'import.search': '搜索标题或目录',
       'import.refresh': '刷新',
       'import.loading': '正在读取对话列表…',
@@ -96,6 +99,8 @@ window.__ModuleLoader__.load({
       'import.more': '仅显示前 {n} 条，输入关键词缩小范围。',
       'import.target.deepseek': 'DeepSeek 领队',
       'import.target.codex': 'Codex',
+      'import.target.gemini': 'Gemini',
+      'import.targetJoin': '、',
       'task.source.handoff': '只读交接',
       'models.title': '模型与思考',
       'models.open': '切换',
@@ -107,8 +112,10 @@ window.__ModuleLoader__.load({
       'models.retry': '重试',
       'models.lead': 'DeepSeek 领队',
       'models.codex': 'Codex',
+      'models.gemini': 'Gemini',
       'models.leadTag': 'DSH 模型',
       'models.codexTag': 'Codex 模型',
+      'models.geminiTag': 'Gemini API',
       'models.model': '模型',
       'models.effort': '思考强度',
       'models.noEffort': '该模型不提供思考强度',
@@ -116,11 +123,27 @@ window.__ModuleLoader__.load({
       'models.codexBusy': 'Codex 正在工作，任务结束后才能切换',
       'models.leadHint': '领队切换从下一轮对话生效；未手动切换时跟随 DSH 默认模型。',
       'models.codexHint': 'Codex 切换从下一个任务生效；未手动切换时跟随 Codex 配置。',
+      'models.geminiHint': 'Gemini 直连 Google AI Studio；切换从下一条消息生效；需要先配置 API Key。',
+      'models.geminiBusy': 'Gemini 正在处理消息，结束后才能切换',
+      'models.geminiNoModels': '暂无可用 Gemini 模型',
+      'models.geminiKey': 'Gemini API Key',
+      'models.geminiKeyConfigured': '已配置密钥',
+      'models.geminiKeyUnconfigured': '未配置密钥',
+      'models.geminiKeyMissing': '未配置密钥',
+      'models.geminiKeyPlaceholder': '粘贴 Google AI Studio API Key',
+      'models.geminiKeySave': '保存密钥',
+      'models.geminiKeySaving': '保存中…',
+      'models.geminiKeyClear': '清除密钥',
+      'models.geminiKeyClearing': '清除中…',
+      'models.geminiKeyHint': '未配置密钥时 Gemini 不可用。密钥保存在本机 DSH 凭据中，界面不会回显，也不会写入群聊或状态文件。',
+      'models.geminiKeyError': '保存密钥失败：{message}',
+      'models.geminiKeyClearError': '清除密钥失败：{message}',
       'models.astraPreset': 'GPT-6.3-Astra · 持续思考',
       'models.astraActive': 'gptAstra 持续思考已启用',
       'models.persistentHint': '持续思考（persistent）适合长任务：Codex 会持续跟进，普通任务超时放宽到约 24 小时；只读交接任务固定使用高强度，避免空跑。',
       'models.noReasoningHint': '该模型没有可选思考强度；选中后按模型默认行为运行。',
       'models.warning': '模型提示：{message}',
+      'models.warningJoin': '；',
       'models.sourceExplicit': '手动选择',
       'models.sourceConfig': '跟随 Codex 配置',
       'models.sourceDefault': '跟随 DSH 默认',
@@ -135,14 +158,22 @@ window.__ModuleLoader__.load({
       'effort.persistent': '持续思考',
       'effort.default': '默认',
       'help.title': '群聊提示',
-      'help.body': '直接说需求，领队会先判断：小任务自己做，大任务才交给 Codex。用 @codex 或 @deepseek 可以直接点名。',
-      'help.tip': '例如：“@codex 修复测试失败” 或 “把最近的改动总结一下”。',
-      'composer.placeholder': '发消息给工作组…  输入 @Codex 直接点名',
+      'help.body': '直接说需求，领队会先判断：小任务自己做，大任务交给 Codex；@gemini 会直接调用 Gemini，适合问答、总结和看图/看视频/读文件。用 @codex、@deepseek 或 @gemini 可以直接点名。',
+      'help.tip': '例如：“@codex 修复测试失败”“@gemini 看看这张截图有什么问题”或“把最近的改动总结一下”。也可以把图片、视频或文件拖进输入框。',
+      'composer.placeholder': '发消息给工作组…  输入 @Codex / @DeepSeek / @Gemini 点名',
       'composer.send': '发送',
-      'composer.hint': 'Enter 发送 · Shift+Enter 换行',
+      'composer.sending': '发送中…',
+      'composer.uploading': '正在上传附件并发送…',
+      'composer.hint': 'Enter 发送 · Shift+Enter 换行 · 支持拖入、粘贴或选择图片/视频/文件',
       'composer.mentionCodex': '@Codex',
       'composer.mentionDeepseek': '@DeepSeek',
+      'composer.mentionGemini': '@Gemini',
       'composer.label': '输入发到工作组的消息',
+      'composer.attach': '添加图片、视频或文件',
+      'composer.attachments': '待发送附件',
+      'composer.removeAttachment': '移除附件 {name}',
+      'composer.dropTitle': '添加附件',
+      'composer.dropHint': '松开即可添加图片、视频或文件',
       'process.show': '查看过程',
       'process.hide': '收起过程',
       'message.duration': '用时 {s} 秒',
@@ -154,15 +185,27 @@ window.__ModuleLoader__.load({
       'message.recallCancel': '取消',
       'message.recallHint': '撤回后消息内容会从群聊记录中移除。已经开始的 AI 处理不会回滚；尚未开始的排队任务或唤醒会一并取消。',
       'message.recalled': '你撤回了一条消息',
+      'attachments.label': '附件',
+      'attachment.kind.image': '图片',
+      'attachment.kind.video': '视频',
+      'attachment.kind.audio': '音频',
+      'attachment.kind.pdf': 'PDF',
+      'attachment.kind.text': '文本',
+      'attachment.kind.file': '文件',
+      'attachment.unnamed': '附件',
+      'attachment.openImage': '查看图片 {name}',
+      'attachment.openFile': '打开附件 {name}',
+      'attachment.videoLabel': '视频 {name}',
+      'attachment.uploadError': '附件上传失败：{message}',
       'messages.jumpBottom': '回到底部',
       'rail.toggle': '任务与设置',
       'rail.close': '关闭任务与设置',
       'empty.title': '开始协作',
-      'empty.body': '复杂任务交给 Codex，DeepSeek 领队负责拆解、核对和自动审查。小任务我先接住，省下 Codex 的限时额度。',
+      'empty.body': '复杂任务交给 Codex，DeepSeek 领队负责拆解、核对和自动审查，Gemini 负责直连问答与多模态分析。小任务我先接住，省下 Codex 的限时额度。',
       'empty.exampleHint': '点一个示例填进输入框',
       'empty.example1': '帮我通读这个项目，列出最值得先做的 3 项修改',
       'empty.example2': '@codex 修复当前项目里失败的测试，并汇报验证结果',
-      'empty.example3': '把这次改动整理成一段可以直接发给用户的说明',
+      'empty.example3': '@gemini 看看这张截图，指出最值得先改的 3 个界面问题',
       'error.actionFailed': '操作失败：{message}',
       'error.noWorkspace': '找不到可用的目录选择器。',
       'status.workgroupError': '工作组暂时不可用',
@@ -172,13 +215,14 @@ window.__ModuleLoader__.load({
     const en = {
       'panel.title': 'Workgroup',
       'page.title.fallback': 'Codex Workgroup',
-      'page.subtitle': 'DeepSeek × Codex group chat',
+      'page.subtitle': 'DeepSeek × Codex × Gemini group chat',
       'page.loading': 'Connecting to the workgroup…',
       'page.reconnect': 'Connection interrupted, retrying…',
       'page.retry': 'Retry',
       'author.you': 'You',
       'author.deepseek': 'DeepSeek',
       'author.codex': 'Codex',
+      'author.gemini': 'Gemini',
       'author.system': 'System',
       'role.lead': 'Lead',
       'assistant.messages': 'Workgroup messages',
@@ -186,6 +230,7 @@ window.__ModuleLoader__.load({
       'status.working': 'Working',
       'status.starting': 'Starting',
       'status.error': 'Error',
+      'status.unconfigured': 'Not configured',
       'status.offline': 'Offline',
       'status.limited': 'Limit reached',
       'status.queued': 'Queued',
@@ -199,6 +244,7 @@ window.__ModuleLoader__.load({
       'banner.quota.fallbackManual': 'Codex hit its usage limit without a clear reset time. Automatic resume is off; it retries around {time}.',
       'banner.deepseekError': 'The DeepSeek lead is temporarily unavailable: {error}',
       'banner.codexExecutable': 'No usable Codex executable was found: {error}',
+      'banner.geminiError': 'Gemini is temporarily unavailable: {error}',
       'tasks.title': 'Tasks',
       'tasks.empty': 'No Codex tasks yet. The lead hands complex work to Codex.',
       'tasks.retry': 'Retry',
@@ -233,13 +279,13 @@ window.__ModuleLoader__.load({
       'sandbox.danger-full-access': 'Full access (risky)',
       'settings.busy': 'Saving…',
       'import.title': 'Import a conversation',
-      'import.summary': 'Import an existing Codex or DeepSeek conversation into the workspace so the other AI can read it and prepare for the next step.',
+      'import.summary': 'Import an existing Codex or DeepSeek conversation into the workspace so the other AIs (including Gemini) can read it and prepare for the next step.',
       'import.open': 'Choose conversation',
       'import.collapse': 'Collapse',
       'import.tab.codex': 'Codex chats',
       'import.tab.deepseek': 'DeepSeek chats',
-      'import.hint.codex': 'Selected Codex chat → exported to the workspace for the DeepSeek lead to read and prepare a handoff (only chats whose raw records still exist locally are listed).',
-      'import.hint.deepseek': 'Selected DeepSeek chat → exported to the workspace for Codex to read and prepare a handoff (only user sessions visible in the DSH sidebar are listed).',
+      'import.hint.codex': 'Selected Codex chat → exported to the workspace for the DeepSeek lead and Gemini to read and prepare a handoff (only chats whose raw records still exist locally are listed).',
+      'import.hint.deepseek': 'Selected DeepSeek chat → exported to the workspace for Codex and Gemini to read and prepare a handoff (only user sessions visible in the DSH sidebar are listed).',
       'import.search': 'Search title or folder',
       'import.refresh': 'Refresh',
       'import.loading': 'Loading conversations…',
@@ -259,6 +305,8 @@ window.__ModuleLoader__.load({
       'import.more': 'Showing the first {n}; type a keyword to narrow the list.',
       'import.target.deepseek': 'DeepSeek lead',
       'import.target.codex': 'Codex',
+      'import.target.gemini': 'Gemini',
+      'import.targetJoin': ' and ',
       'task.source.handoff': 'Read-only handoff',
       'models.title': 'Models & reasoning',
       'models.open': 'Change',
@@ -270,8 +318,10 @@ window.__ModuleLoader__.load({
       'models.retry': 'Retry',
       'models.lead': 'DeepSeek lead',
       'models.codex': 'Codex',
+      'models.gemini': 'Gemini',
       'models.leadTag': 'DSH model',
       'models.codexTag': 'Codex model',
+      'models.geminiTag': 'Gemini API',
       'models.model': 'Model',
       'models.effort': 'Reasoning effort',
       'models.noEffort': 'This model exposes no reasoning effort',
@@ -279,11 +329,27 @@ window.__ModuleLoader__.load({
       'models.codexBusy': 'Codex is working; switch after the current task ends',
       'models.leadHint': 'A lead switch applies from the next turn; without a manual choice the DSH default applies.',
       'models.codexHint': 'A Codex switch applies from the next task; without a manual choice the Codex config applies.',
+      'models.geminiHint': 'Gemini calls Google AI Studio directly; a switch applies from the next message and requires an API key.',
+      'models.geminiBusy': 'Gemini is working; switch again when it is idle',
+      'models.geminiNoModels': 'No Gemini models available',
+      'models.geminiKey': 'Gemini API key',
+      'models.geminiKeyConfigured': 'Key configured',
+      'models.geminiKeyUnconfigured': 'No key configured',
+      'models.geminiKeyMissing': 'Key needed',
+      'models.geminiKeyPlaceholder': 'Paste a Google AI Studio API key',
+      'models.geminiKeySave': 'Save key',
+      'models.geminiKeySaving': 'Saving…',
+      'models.geminiKeyClear': 'Clear key',
+      'models.geminiKeyClearing': 'Clearing…',
+      'models.geminiKeyHint': 'Gemini is unavailable without a key. The key is stored in your local DSH credentials; the UI never echoes it and it is not written to chat or the workgroup state file.',
+      'models.geminiKeyError': 'Could not save key: {message}',
+      'models.geminiKeyClearError': 'Could not clear key: {message}',
       'models.astraPreset': 'GPT-6.3-Astra · Persistent',
       'models.astraActive': 'gptAstra persistent thinking enabled',
       'models.persistentHint': 'Persistent is for long tasks: Codex keeps working, ordinary tasks may run up to about 24 hours, and read-only handoff tasks are clamped to high to avoid idle runs.',
       'models.noReasoningHint': 'This model exposes no selectable reasoning effort; it runs with the adapter default.',
       'models.warning': 'Model note: {message}',
+      'models.warningJoin': '; ',
       'models.sourceExplicit': 'Manual',
       'models.sourceConfig': 'Following Codex config',
       'models.sourceDefault': 'Following DSH default',
@@ -298,14 +364,22 @@ window.__ModuleLoader__.load({
       'effort.persistent': 'Persistent',
       'effort.default': 'Default',
       'help.title': 'Group chat tips',
-      'help.body': 'State the need directly; the lead decides. Small tasks stay with the lead, only larger ones go to Codex. Mention @codex or @deepseek to address one.',
-      'help.tip': 'Examples: “@codex fix the failing tests” or “summarize the latest changes”.',
-      'composer.placeholder': 'Message the workgroup…  type @Codex to address Codex',
+      'help.body': 'State the need directly; the lead decides. Small tasks stay with the lead, larger ones go to Codex, and @gemini calls Gemini directly for Q&A, summaries, and images/videos/files. Mention @codex, @deepseek, or @gemini to address one.',
+      'help.tip': 'Examples: “@codex fix the failing tests”, “@gemini review this screenshot for issues”, or “summarize the latest changes”. You can also drag images, videos, or files into the composer.',
+      'composer.placeholder': 'Message the workgroup…  type @Codex / @DeepSeek / @Gemini to address one',
       'composer.send': 'Send',
-      'composer.hint': 'Enter sends · Shift+Enter adds a line',
+      'composer.sending': 'Sending…',
+      'composer.uploading': 'Uploading attachments and sending…',
+      'composer.hint': 'Enter sends · Shift+Enter adds a line · drag, paste, or pick images, videos, and files',
       'composer.mentionCodex': '@Codex',
       'composer.mentionDeepseek': '@DeepSeek',
+      'composer.mentionGemini': '@Gemini',
       'composer.label': 'Message the workgroup',
+      'composer.attach': 'Attach images, videos, or files',
+      'composer.attachments': 'Attachments to send',
+      'composer.removeAttachment': 'Remove attachment {name}',
+      'composer.dropTitle': 'Add attachments',
+      'composer.dropHint': 'Drop to attach images, videos, or files',
       'process.show': 'View process',
       'process.hide': 'Hide process',
       'message.duration': '{s}s',
@@ -317,15 +391,27 @@ window.__ModuleLoader__.load({
       'message.recallCancel': 'Cancel',
       'message.recallHint': 'Recalling removes the message content from the workgroup history. AI work that already started is not rolled back; queued tasks or wakes that have not started are cancelled.',
       'message.recalled': 'You recalled a message',
+      'attachments.label': 'Attachments',
+      'attachment.kind.image': 'Image',
+      'attachment.kind.video': 'Video',
+      'attachment.kind.audio': 'Audio',
+      'attachment.kind.pdf': 'PDF',
+      'attachment.kind.text': 'Text',
+      'attachment.kind.file': 'File',
+      'attachment.unnamed': 'Attachment',
+      'attachment.openImage': 'View image {name}',
+      'attachment.openFile': 'Open attachment {name}',
+      'attachment.videoLabel': 'Video {name}',
+      'attachment.uploadError': 'Attachment upload failed: {message}',
       'messages.jumpBottom': 'Back to latest',
       'rail.toggle': 'Tasks & settings',
       'rail.close': 'Close tasks and settings',
       'empty.title': 'Start collaborating',
-      'empty.body': 'Codex takes complex work; the DeepSeek lead breaks it down, checks it automatically, and reports back. Simple tasks stay with the lead to save the limited Codex quota.',
+      'empty.body': 'Codex takes complex work; the DeepSeek lead breaks it down, checks it automatically, and reports back; Gemini handles direct Q&A and multimodal analysis. Simple tasks stay with the lead to save the limited Codex quota.',
       'empty.exampleHint': 'Click an example to fill the composer',
       'empty.example1': 'Read this project and list the 3 changes most worth doing first',
       'empty.example2': '@codex fix the failing tests in this project and report verification results',
-      'empty.example3': 'Turn the latest changes into a short update I can send to a user',
+      'empty.example3': '@gemini review this screenshot and point out the 3 UI issues most worth fixing first',
       'error.actionFailed': 'Action failed: {message}',
       'error.noWorkspace': 'No directory picker is available.',
       'status.workgroupError': 'The workgroup is temporarily unavailable',
@@ -339,6 +425,7 @@ window.__ModuleLoader__.load({
       working: 'status.working',
       starting: 'status.starting',
       error: 'status.error',
+      unconfigured: 'status.unconfigured',
       offline: 'status.offline',
       limited: 'status.limited',
       queued: 'status.queued',
@@ -426,6 +513,158 @@ window.__ModuleLoader__.load({
     function safeUrl(url) {
       const value = String(url || '').trim()
       return /^(https?:\/\/|mailto:)/i.test(value) ? value : null
+    }
+
+    function errorMessage(error) {
+      return error instanceof Error ? error.message : String(error)
+    }
+
+    function formatBytes(size) {
+      const value = Number(size)
+      if (!Number.isFinite(value) || value <= 0) return ''
+      if (value < 1024) return `${Math.round(value)} B`
+      const units = ['KB', 'MB', 'GB', 'TB']
+      let amount = value / 1024
+      let index = 0
+      while (amount >= 1024 && index < units.length - 1) {
+        amount /= 1024
+        index += 1
+      }
+      const digits = amount >= 100 ? 0 : amount >= 10 ? 1 : 2
+      return `${Number(amount.toFixed(digits))} ${units[index]}`
+    }
+
+    const ATTACHMENT_EXT_KINDS = {
+      png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', bmp: 'image', svg: 'image', heic: 'image', avif: 'image',
+      mp4: 'video', webm: 'video', mov: 'video', m4v: 'video', avi: 'video', mkv: 'video',
+      mp3: 'audio', wav: 'audio', m4a: 'audio', ogg: 'audio', flac: 'audio', aac: 'audio',
+      pdf: 'pdf',
+      txt: 'text', md: 'text', markdown: 'text', json: 'text', csv: 'text', log: 'text', yaml: 'text', yml: 'text', xml: 'text',
+      html: 'text', htm: 'text', css: 'text', js: 'text', mjs: 'text', cjs: 'text', ts: 'text', tsx: 'text', jsx: 'text',
+      py: 'text', sql: 'text', toml: 'text', ini: 'text', sh: 'text', ps1: 'text',
+    }
+
+    const ATTACHMENT_MIME_EXT = {
+      'image/jpeg': 'jpg',
+      'image/png': 'png',
+      'image/gif': 'gif',
+      'image/webp': 'webp',
+      'video/mp4': 'mp4',
+      'video/webm': 'webm',
+      'video/quicktime': 'mov',
+      'audio/mpeg': 'mp3',
+      'audio/wav': 'wav',
+      'audio/mp4': 'm4a',
+      'application/pdf': 'pdf',
+      'text/plain': 'txt',
+      'text/markdown': 'md',
+      'application/json': 'json',
+    }
+
+    function attachmentKind(name, mime) {
+      const type = String(mime || '').toLowerCase()
+      if (type.startsWith('image/')) return 'image'
+      if (type.startsWith('video/')) return 'video'
+      if (type.startsWith('audio/')) return 'audio'
+      if (type === 'application/pdf') return 'pdf'
+      if (type.startsWith('text/') || type === 'application/json' || type === 'application/xml' || type === 'application/javascript') return 'text'
+      const ext = /\.([a-z0-9]+)$/i.exec(String(name || ''))
+      return ext === null ? 'file' : (ATTACHMENT_EXT_KINDS[ext[1].toLowerCase()] || 'file')
+    }
+
+    function attachmentBadge(name, kind) {
+      const match = /\.([a-z0-9]{1,5})$/i.exec(String(name || '').trim())
+      if (match !== null) return match[1].toUpperCase()
+      return { image: 'IMG', video: 'VID', audio: 'AUD', pdf: 'PDF', text: 'TXT', file: 'FILE' }[kind] || 'FILE'
+    }
+
+    function attachmentFallbackName(file, kind, seq = 0) {
+      const type = String((file && file.type) || '').toLowerCase()
+      const ext = ATTACHMENT_MIME_EXT[type]
+        || { image: 'png', video: 'mp4', audio: 'mp3', pdf: 'pdf', text: 'txt' }[kind]
+        || 'bin'
+      return `pasted-${kind}-${Date.now()}${seq > 0 ? `-${seq}` : ''}.${ext}`
+    }
+
+    function attachmentDisplayName(attachment, t) {
+      const name = attachment && typeof attachment.name === 'string' ? attachment.name.trim() : ''
+      return name === '' ? t('attachment.unnamed') : name
+    }
+
+    function assetUrl(id) {
+      return `api/workgroup/asset?id=${encodeURIComponent(String(id ?? ''))}`
+    }
+
+    function previewUrlFor(file) {
+      try {
+        if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') return URL.createObjectURL(file)
+      } catch { /* preview is optional */ }
+      return null
+    }
+
+    function revokeObjectUrls(items) {
+      if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return
+      for (const item of items || []) {
+        if (item && item.previewUrl) {
+          try { URL.revokeObjectURL(item.previewUrl) } catch { /* ignore */ }
+        }
+      }
+    }
+
+    function filesFromTransfer(transfer) {
+      if (transfer === null || transfer === undefined) return []
+      const files = []
+      if (transfer.files && transfer.files.length > 0) {
+        for (const file of Array.from(transfer.files)) {
+          if (file) files.push(file)
+        }
+        if (files.length > 0) return files
+      }
+      if (transfer.items && transfer.items.length > 0) {
+        for (const item of Array.from(transfer.items)) {
+          if (item && item.kind === 'file') {
+            let file = null
+            try { file = item.getAsFile() } catch { file = null }
+            if (file) files.push(file)
+          }
+        }
+      }
+      return files
+    }
+
+    function hasFilePayload(transfer) {
+      if (transfer === null || transfer === undefined || transfer.types === null || transfer.types === undefined) return false
+      try {
+        const types = Array.from(transfer.types)
+        return types.includes('Files') || types.includes('application/x-moz-file')
+      } catch {
+        return false
+      }
+    }
+
+    async function uploadWorkgroupFile(file, name) {
+      const uploadName = String(name || (file && file.name) || 'file')
+      let response
+      try {
+        response = await fetch(`api/workgroup/upload?name=${encodeURIComponent(uploadName)}`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/octet-stream' },
+          body: file,
+        })
+      } catch (error) {
+        throw new Error(errorMessage(error))
+      }
+      let payload = null
+      try { payload = await response.json() } catch { payload = null }
+      const value = payload !== null && typeof payload === 'object' ? payload.value : null
+      if (response.ok && payload !== null && payload.ok === true && value && value.id !== undefined && value.id !== null && String(value.id) !== '') {
+        return value
+      }
+      if (payload !== null && payload.error && typeof payload.error.message === 'string' && payload.error.message !== '') {
+        throw new Error(payload.error.message)
+      }
+      throw new Error(`HTTP ${response.status}`)
     }
 
     const INLINE_RE = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\([^)\s]+\))/g
@@ -572,11 +811,32 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M12 19V5M6.5 10.5 12 5l5.5 5.5', stroke: 'currentColor', strokeWidth: '2', strokeLinecap: 'round', strokeLinejoin: 'round' }))
     }
 
+    function ClipIcon({ size = 16 }) {
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true },
+        h('path', {
+          d: 'M20.5 11.5 12 20a5 5 0 0 1-7.07-7.07l8.5-8.5a3.3 3.3 0 0 1 4.67 4.67l-8.4 8.4a1.6 1.6 0 0 1-2.27-2.27l7.6-7.6',
+          stroke: 'currentColor', strokeWidth: '1.7', strokeLinecap: 'round', strokeLinejoin: 'round',
+        }))
+    }
+
+    function CloseIcon({ size = 12 }) {
+      return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'm4 4 8 8M12 4l-8 8', stroke: 'currentColor', strokeWidth: '1.7', strokeLinecap: 'round' }))
+    }
+
     function ChevronIcon({ open }) {
       return h('svg', {
         width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true,
         style: { transform: open ? 'rotate(90deg)' : 'rotate(0deg)', transition: 'transform 120ms ease' },
       }, h('path', { d: 'm5.5 3.5 4.5 4.5-4.5 4.5', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }))
+    }
+
+    function authorLabelFor(author, t) {
+      if (author === 'user') return t('author.you')
+      if (author === 'deepseek') return t('author.deepseek')
+      if (author === 'codex') return t('author.codex')
+      if (author === 'gemini') return t('author.gemini')
+      return t('author.system')
     }
 
     function AgentAvatar({ author }) {
@@ -587,6 +847,7 @@ window.__ModuleLoader__.load({
             h('path', { d: 'M5.5 20c.4-4 2.7-6 6.5-6s6.1 2 6.5 6', stroke: 'currentColor', strokeWidth: '1.7', strokeLinecap: 'round' })))
       }
       if (author === 'codex') return h('span', { className: 'wg-avatar wg-avatar-codex', 'aria-hidden': true }, 'C')
+      if (author === 'gemini') return h('span', { className: 'wg-avatar wg-avatar-gemini', 'aria-hidden': true }, 'G')
       return h('span', { className: 'wg-avatar wg-avatar-deepseek', 'aria-hidden': true },
         h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none' },
           h('path', { d: 'M12 3.2 14 9l5.8 2L14 13l-2 5.8L10 13l-5.8-2L10 9l2-5.8Z', stroke: 'currentColor', strokeWidth: '1.6', strokeLinejoin: 'round' }),
@@ -604,14 +865,82 @@ window.__ModuleLoader__.load({
           items.map((item, index) => h('div', { key: `${index}`, className: 'wg-process-line' }, item))))
     }
 
+    function AttachmentList({ attachments, t }) {
+      const items = Array.isArray(attachments)
+        ? attachments.filter(item => item !== null && typeof item === 'object' && item.id !== undefined && item.id !== null && String(item.id) !== '')
+        : []
+      if (items.length === 0) return null
+      return h('div', { className: 'wg-attachments', role: 'group', 'aria-label': t('attachments.label') },
+        items.map((attachment, index) => {
+          const id = String(attachment.id)
+          const name = attachmentDisplayName(attachment, t)
+          const kind = ['image', 'video', 'audio', 'pdf', 'text', 'file'].includes(attachment.kind)
+            ? attachment.kind
+            : attachmentKind(name, attachment.mime)
+          const url = assetUrl(id)
+          const meta = [t(`attachment.kind.${kind}`)]
+          const sizeLabel = formatBytes(attachment.size)
+          if (sizeLabel !== '') meta.push(sizeLabel)
+          if (kind === 'image') {
+            return h('a', {
+              key: `${id}-${index}`,
+              className: 'wg-attachment-image-link',
+              href: url, target: '_blank', rel: 'noreferrer noopener',
+              title: name, 'aria-label': t('attachment.openImage', { name }),
+            }, h('img', { className: 'wg-attachment-image', src: url, alt: name, loading: 'lazy' }))
+          }
+          if (kind === 'video') {
+            return h('div', { key: `${id}-${index}`, className: 'wg-attachment-video-wrap' },
+              h('video', {
+                className: 'wg-attachment-video', src: url, controls: true, preload: 'metadata', playsInline: true,
+                'aria-label': t('attachment.videoLabel', { name }),
+              }))
+          }
+          return h('a', {
+            key: `${id}-${index}`,
+            className: 'wg-attachment-file',
+            href: url, target: '_blank', rel: 'noreferrer noopener',
+            title: name, 'aria-label': t('attachment.openFile', { name }),
+          },
+          h('span', { className: 'wg-attachment-file-badge', 'aria-hidden': true }, attachmentBadge(name, kind)),
+          h('span', { className: 'wg-attachment-file-text' },
+            h('span', { className: 'wg-attachment-file-name' }, name),
+            h('span', { className: 'wg-attachment-file-meta' }, meta.join(' · '))))
+        }))
+    }
+
+    function PendingAttachment({ item, t, disabled, onRemove }) {
+      const removeLabel = t('composer.removeAttachment', { name: item.name })
+      const meta = [t(`attachment.kind.${item.kind}`)]
+      const sizeLabel = formatBytes(item.size)
+      if (sizeLabel !== '') meta.push(sizeLabel)
+      let preview
+      if (item.kind === 'image' && item.previewUrl !== null) {
+        preview = h('img', { className: 'wg-pending-image', src: item.previewUrl, alt: '' })
+      } else if (item.kind === 'video' && item.previewUrl !== null) {
+        preview = h('video', {
+          className: 'wg-pending-video', src: item.previewUrl, controls: true, muted: true,
+          playsInline: true, preload: 'metadata', 'aria-label': t('attachment.videoLabel', { name: item.name }),
+        })
+      } else {
+        preview = h('span', { className: 'wg-pending-badge', 'aria-hidden': true }, attachmentBadge(item.name, item.kind))
+      }
+      return h('div', { className: `wg-pending-item wg-pending-item-${item.kind}` },
+        h('div', { className: 'wg-pending-preview' }, preview),
+        h('div', { className: 'wg-pending-meta' },
+          h('span', { className: 'wg-pending-name', title: item.name }, item.name),
+          h('span', { className: 'wg-pending-sub' }, meta.join(' · '))),
+        h('button', {
+          type: 'button', className: 'wg-pending-remove', disabled,
+          'aria-label': removeLabel, title: removeLabel, onClick: () => onRemove(item.key),
+        }, h(CloseIcon, { size: 12 })))
+    }
+
     function MessageRow({
       message, t, expanded, onToggleProcess,
       recallConfirm = false, recallBusy = false, onRecallRequest, onRecallCancel, onRecallConfirm,
     }) {
-      const authorLabel = message.author === 'user'
-        ? t('author.you')
-        : message.author === 'deepseek' ? t('author.deepseek')
-          : message.author === 'codex' ? t('author.codex') : t('author.system')
+      const authorLabel = authorLabelFor(message.author, t)
       const processItems = message.meta && Array.isArray(message.meta.process) ? message.meta.process : []
       const processOpen = expanded === true
 
@@ -620,6 +949,15 @@ window.__ModuleLoader__.load({
           h('span', { className: 'wg-recalled-line' }, t('message.recalled')),
           h('time', { className: 'wg-recalled-time', title: fullDateTime(message.time) }, formatSystemTime(message.time)))
       }
+
+      const rawAttachments = message.meta && Array.isArray(message.meta.attachments)
+        ? message.meta.attachments
+        : (Array.isArray(message.attachments) ? message.attachments : [])
+      const attachments = rawAttachments.filter(item => item !== null && typeof item === 'object'
+        && item.id !== undefined && item.id !== null && String(item.id) !== '')
+      const text = typeof message.text === 'string' ? message.text : ''
+      const hasText = text.trim() !== ''
+      const hasAttachments = attachments.length > 0
 
       if (message.kind !== 'message' || message.author === 'system') {
         const error = message.kind === 'error'
@@ -635,6 +973,7 @@ window.__ModuleLoader__.load({
 
       const isUser = message.author === 'user'
       const isCodex = message.author === 'codex'
+      const isGemini = message.author === 'gemini'
       const hasDuration = isCodex && message.meta && Number.isFinite(message.meta.durationMs)
       const reviewTask = message.author === 'deepseek' && message.meta?.reviewTaskId
         ? String(message.meta.reviewTaskId).replace(/^task-/, '')
@@ -658,8 +997,9 @@ window.__ModuleLoader__.load({
               'aria-label': t('message.recall'),
               onClick: () => onRecallRequest(message.id),
             }, t('message.recall'))),
-          h('div', { className: `wg-bubble${isUser ? ' wg-bubble-user' : ''}${isCodex ? ' wg-bubble-codex' : ''}` },
-            h(Markdown, { text: message.text })),
+          hasText && h('div', { className: `wg-bubble${isUser ? ' wg-bubble-user' : ''}${isCodex ? ' wg-bubble-codex' : ''}${isGemini ? ' wg-bubble-gemini' : ''}` },
+            h(Markdown, { text })),
+          hasAttachments && h(AttachmentList, { attachments, t }),
           isUser && recallConfirm && h('div', { className: 'wg-recall-confirm', role: 'group', 'aria-label': t('message.recall') },
             h('div', { className: 'wg-recall-confirm-text' }, t('message.recallHint')),
             h('div', { className: 'wg-recall-confirm-actions' },
@@ -679,9 +1019,13 @@ window.__ModuleLoader__.load({
     }
 
     function MemberChip({ role, status, meta, autoResume, t }) {
-      const statusKey = STATUS_KEYS[status] || 'status.idle'
+      const effectiveStatus = role === 'gemini' && meta && meta.configured === false
+        && status !== 'error' && status !== 'working' && status !== 'running'
+        ? 'unconfigured'
+        : status
+      const statusKey = STATUS_KEYS[effectiveStatus] || 'status.idle'
       let extra = ''
-      if (role === 'codex' && status === 'limited' && meta && Number.isFinite(meta.limitedUntil)) {
+      if (role === 'codex' && effectiveStatus === 'limited' && meta && Number.isFinite(meta.limitedUntil)) {
         extra = t(autoResume ? 'status.until' : 'status.untilManual', { time: formatDayTime(meta.limitedUntil) })
         if (meta.waiting > 0) extra = `${extra} · ${t('member.waiting', { n: meta.waiting })}`
       } else if (role === 'codex' && meta && meta.waiting > 0) {
@@ -690,15 +1034,17 @@ window.__ModuleLoader__.load({
         extra = t('member.queued', { n: meta.queued })
       }
       let label = t(statusKey)
-      if (role === 'codex' && status === 'limited') label = t('status.limited')
-      const dotTone = status === 'working' || status === 'running' ? 'brand'
-        : status === 'limited' || status === 'starting' ? 'warn'
-          : status === 'error' ? 'error' : status === 'idle' ? 'success' : 'idle'
+      if (role === 'codex' && effectiveStatus === 'limited') label = t('status.limited')
+      const dotTone = effectiveStatus === 'working' || effectiveStatus === 'running' ? 'brand'
+        : effectiveStatus === 'limited' || effectiveStatus === 'starting' || effectiveStatus === 'unconfigured' ? 'warn'
+          : effectiveStatus === 'error' ? 'error' : effectiveStatus === 'idle' ? 'success' : 'idle'
+      const name = role === 'deepseek' ? t('author.deepseek') : role === 'codex' ? t('author.codex') : t('author.gemini')
+      const glyph = role === 'codex' ? 'C' : role === 'gemini' ? 'G' : 'D'
       return h('div', { className: 'wg-member' },
-        h('span', { className: `wg-avatar wg-avatar-${role}`, 'aria-hidden': true }, role === 'codex' ? 'C' : 'D'),
+        h('span', { className: `wg-avatar wg-avatar-${role}`, 'aria-hidden': true }, glyph),
         h('div', { className: 'wg-member-text' },
           h('div', { className: 'wg-member-name' },
-            role === 'deepseek' ? t('author.deepseek') : t('author.codex'),
+            name,
             role === 'deepseek' && h('span', { className: 'wg-role-badge' }, t('role.lead'))),
           h('div', { className: 'wg-member-status' },
             h('span', { className: `wg-dot wg-dot-${dotTone}`, 'aria-hidden': true }),
@@ -770,7 +1116,7 @@ window.__ModuleLoader__.load({
     }
 
     const CSS = `
-      .wg-root { display:flex; flex-direction:column; width:100%; height:100%; min-width:0; min-height:0; overflow:hidden; color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-base); font-size:14px; line-height:1.6; }
+      .wg-root { --wg-gemini:#7a5cff; display:flex; flex-direction:column; width:100%; height:100%; min-width:0; min-height:0; overflow:hidden; color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-base); font-size:14px; line-height:1.6; }
       .wg-root *, .wg-root *::before, .wg-root *::after { box-sizing:border-box; }
       .wg-header { flex:none; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px 20px; padding:28px 22px 14px; border-bottom:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-base); }
       [data-platform='darwin'] .wg-header { padding-top:calc(28px + var(--dsh-frame-top-clearance, 0px)); }
@@ -797,6 +1143,7 @@ window.__ModuleLoader__.load({
       .wg-avatar { display:inline-grid; place-items:center; flex:none; width:28px; height:28px; border-radius:9px; border:1px solid var(--dsw-alias-border-l1); font-size:11px; font-weight:700; line-height:1; }
       .wg-avatar-deepseek { color:var(--dsw-alias-brand-primary); background:color-mix(in srgb, var(--dsw-alias-brand-primary) 11%, var(--dsw-alias-bg-layer-1)); }
       .wg-avatar-codex { color:var(--dsw-alias-state-warn-primary); background:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 11%, var(--dsw-alias-bg-layer-1)); }
+      .wg-avatar-gemini { color:color-mix(in srgb, var(--wg-gemini) 70%, var(--dsw-alias-label-primary)); background:color-mix(in srgb, var(--wg-gemini) 12%, var(--dsw-alias-bg-layer-1)); }
       .wg-avatar-user { color:var(--dsw-alias-label-secondary); background:var(--dsw-alias-bg-layer-2); }
       .wg-avatar-banner { width:34px; height:34px; border-radius:10px; font-size:13px; }
       .wg-banner { flex:none; margin:10px 22px 0; padding:8px 12px; display:flex; align-items:flex-start; gap:8px; border:1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 35%, var(--dsw-alias-border-l1)); border-radius:10px; background:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, var(--dsw-alias-bg-layer-1)); color:var(--dsw-alias-label-primary); font-size:12px; }
@@ -821,6 +1168,7 @@ window.__ModuleLoader__.load({
       .wg-bubble { max-width:100%; padding:9px 12px; border:1px solid var(--dsw-alias-border-l1); border-radius:4px 12px 12px 12px; background:var(--dsw-alias-bg-layer-1); overflow-wrap:anywhere; }
       .wg-bubble-user { border-color:color-mix(in srgb, var(--dsw-alias-brand-primary) 25%, var(--dsw-alias-border-l1)); border-radius:12px 4px 12px 12px; background:color-mix(in srgb, var(--dsw-alias-brand-primary) 7%, var(--dsw-alias-bg-layer-1)); }
       .wg-bubble-codex { border-left:2px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 55%, var(--dsw-alias-border-l1)); }
+      .wg-bubble-gemini { border-left:2px solid color-mix(in srgb, var(--wg-gemini) 58%, var(--dsw-alias-border-l1)); background:color-mix(in srgb, var(--wg-gemini) 5%, var(--dsw-alias-bg-layer-1)); }
       .wg-recall-trigger { appearance:none; border:0; background:transparent; padding:0 2px; color:var(--dsw-alias-label-secondary); font:inherit; font-size:10.5px; line-height:1.4; cursor:pointer; opacity:.72; }
       .wg-recall-trigger:hover { color:var(--dsw-alias-state-error-primary); opacity:1; }
       .wg-recall-confirm { margin-top:6px; width:min(100%, 420px); display:flex; flex-direction:column; gap:7px; padding:8px 10px; border:1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 38%, var(--dsw-alias-border-l1)); border-radius:9px; background:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 7%, var(--dsw-alias-bg-layer-1)); text-align:left; }
@@ -834,6 +1182,19 @@ window.__ModuleLoader__.load({
       .wg-recalled-row { display:flex; justify-content:center; align-items:center; gap:6px; color:var(--dsw-alias-label-secondary); font-size:11px; }
       .wg-recalled-line { padding:3px 9px; border:1px dashed var(--dsw-alias-border-l2); border-radius:999px; background:var(--dsw-alias-bg-layer-1); }
       .wg-recalled-time { color:var(--dsw-alias-label-secondary); font-size:11px; white-space:nowrap; }
+      .wg-attachments { display:flex; flex-wrap:wrap; align-items:flex-end; gap:7px; min-width:0; max-width:100%; margin-top:6px; }
+      .wg-message-user .wg-attachments { justify-content:flex-end; }
+      .wg-attachment-image-link { display:block; flex:0 1 auto; min-width:0; max-width:100%; border-radius:10px; overflow:hidden; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); line-height:0; cursor:pointer; }
+      .wg-attachment-image-link:hover { border-color:color-mix(in srgb, var(--dsw-alias-brand-primary) 40%, var(--dsw-alias-border-l1)); }
+      .wg-attachment-image { display:block; max-width:min(100%, 340px); max-height:240px; object-fit:contain; }
+      .wg-attachment-video-wrap { flex:0 1 auto; min-width:0; max-width:100%; border-radius:10px; overflow:hidden; border:1px solid var(--dsw-alias-border-l1); background:#000; line-height:0; }
+      .wg-attachment-video { display:block; max-width:min(100%, 380px); max-height:280px; background:#000; }
+      .wg-attachment-file { display:inline-flex; align-items:center; gap:7px; max-width:min(100%, 340px); padding:7px 10px; border:1px solid var(--dsw-alias-border-l1); border-radius:9px; background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); text-decoration:none; }
+      .wg-attachment-file:hover { border-color:color-mix(in srgb, var(--dsw-alias-brand-primary) 40%, var(--dsw-alias-border-l1)); background:color-mix(in srgb, var(--dsw-alias-brand-primary) 5%, var(--dsw-alias-bg-layer-1)); }
+      .wg-attachment-file-badge { flex:none; display:inline-flex; align-items:center; justify-content:center; min-width:32px; height:24px; padding:0 5px; border-radius:6px; background:color-mix(in srgb, var(--dsw-alias-label-primary) 8%, var(--dsw-alias-bg-layer-2)); color:var(--dsw-alias-label-secondary); font-size:9.5px; font-weight:700; letter-spacing:.03em; }
+      .wg-attachment-file-text { min-width:0; display:flex; flex-direction:column; line-height:1.35; }
+      .wg-attachment-file-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11.5px; }
+      .wg-attachment-file-meta { color:var(--dsw-alias-label-secondary); font-size:10px; }
       .wg-md { min-width:0; }
       .wg-md-p { margin:0; white-space:pre-wrap; }
       .wg-md-p + .wg-md-p { margin-top:7px; }
@@ -850,6 +1211,7 @@ window.__ModuleLoader__.load({
       .wg-process-toggle { display:inline-flex; align-items:center; gap:3px; height:22px; padding:0 4px; border:0; border-radius:6px; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; font:inherit; font-size:11px; }
       .wg-process-toggle:hover { color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-2); }
       .wg-process-toggle:focus-visible, .wg-text-button:focus-visible, .wg-switch:focus-visible, .wg-send:focus-visible, .wg-example:focus-visible, .wg-mention:focus-visible, .wg-change:focus-visible, .wg-rail-toggle:focus-visible, .wg-jump:focus-visible, .wg-import-tab:focus-visible, .wg-import-go:focus-visible, .wg-import-search:focus-visible, .wg-import-handoff input:focus-visible, .wg-import-retry:focus-visible, .wg-model-select:focus-visible, .wg-model-preset:focus-visible, .wg-recall-trigger:focus-visible, .wg-recall-yes:focus-visible, .wg-recall-cancel:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; }
+      .wg-attach-button:focus-visible, .wg-pending-remove:focus-visible, .wg-attachment-image-link:focus-visible, .wg-attachment-video:focus-visible, .wg-attachment-file:focus-visible, .wg-key-input:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; }
       .wg-process { max-height:250px; overflow:auto; margin-top:2px; padding:8px 10px; border:1px solid var(--dsw-alias-border-l1); border-radius:8px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-secondary); font-family:ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; font-size:11px; line-height:1.55; }
       .wg-process-line { white-space:pre-wrap; overflow-wrap:anywhere; }
       .wg-system-row { display:flex; justify-content:center; }
@@ -873,6 +1235,7 @@ window.__ModuleLoader__.load({
       .wg-typing-dots span { width:3px; height:3px; border-radius:50%; background:var(--dsw-alias-state-warn-primary); animation:wg-pulse 1.1s ease-in-out infinite; }
       .wg-typing-dots span:nth-child(2) { animation-delay:.15s; }
       .wg-typing-dots span:nth-child(3) { animation-delay:.3s; }
+      .wg-typing-gemini .wg-typing-dots span { background:var(--wg-gemini); }
       @keyframes wg-pulse { 0%, 70%, 100% { opacity:.25; } 35% { opacity:1; } }
       .wg-composer { flex:none; padding:10px 22px 14px; border-top:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-base); }
       .wg-composer-inner { width:100%; max-width:960px; margin:0 auto; }
@@ -880,13 +1243,35 @@ window.__ModuleLoader__.load({
       .wg-composer-card:focus-within { border-color:color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, var(--dsw-alias-border-l2)); box-shadow:0 0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent); }
       .wg-textarea { display:block; width:100%; min-height:46px; max-height:160px; padding:11px 13px 4px; border:0; outline:0; resize:none; background:transparent; color:var(--dsw-alias-label-primary); font:inherit; font-size:14px; line-height:1.55; field-sizing:content; }
       .wg-textarea::placeholder { color:var(--dsw-alias-label-secondary); opacity:.8; }
+      .wg-textarea:disabled { opacity:.72; cursor:default; }
+      .wg-attachment-rail { display:flex; flex-wrap:wrap; gap:7px; padding:9px 10px 3px; }
+      .wg-pending-item { display:flex; align-items:center; gap:7px; max-width:min(100%, 320px); padding:5px; border:1px solid var(--dsw-alias-border-l1); border-radius:10px; background:var(--dsw-alias-bg-base); }
+      .wg-pending-preview { flex:none; display:flex; align-items:center; justify-content:center; }
+      .wg-pending-image { display:block; width:44px; height:44px; object-fit:cover; border-radius:7px; background:var(--dsw-alias-bg-layer-2); }
+      .wg-pending-video { display:block; width:96px; height:54px; object-fit:cover; border-radius:7px; background:#000; }
+      .wg-pending-badge { display:inline-flex; align-items:center; justify-content:center; width:40px; height:40px; border-radius:8px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font-size:10px; font-weight:700; }
+      .wg-pending-meta { min-width:0; display:flex; flex-direction:column; gap:1px; line-height:1.3; }
+      .wg-pending-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11.5px; max-width:170px; }
+      .wg-pending-sub { color:var(--dsw-alias-label-secondary); font-size:10px; white-space:nowrap; }
+      .wg-pending-remove { flex:none; display:grid; place-items:center; width:22px; height:22px; padding:0; border:0; border-radius:50%; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; }
+      .wg-pending-remove:hover:not(:disabled) { background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent); color:var(--dsw-alias-state-error-primary); }
+      .wg-pending-remove:disabled { opacity:.45; cursor:default; }
       .wg-composer-tools { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; padding:0 8px 7px 10px; }
       .wg-composer-left { display:flex; flex-wrap:wrap; align-items:center; gap:3px; }
+      .wg-file-input { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip:rect(0 0 0 0); clip-path:inset(50%); border:0; opacity:0; pointer-events:none; }
+      .wg-attach-button { display:grid; place-items:center; width:28px; height:26px; padding:0; border:0; border-radius:7px; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; }
+      .wg-attach-button:hover:not(:disabled) { color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-2); }
+      .wg-attach-button:disabled { opacity:.45; cursor:default; }
       .wg-mention { height:26px; padding:0 8px; border:0; border-radius:7px; background:transparent; color:var(--dsw-alias-label-secondary); font:inherit; font-size:12px; cursor:pointer; }
       .wg-mention:hover { color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-2); }
+      .wg-mention:disabled { opacity:.45; cursor:default; }
       .wg-send { display:grid; place-items:center; width:32px; height:32px; flex:none; border:0; border-radius:50%; background:var(--dsw-alias-brand-primary); color:var(--dsw-alias-bg-base); cursor:pointer; }
       .wg-send:disabled { opacity:.4; cursor:default; }
       .wg-composer-hint { margin-top:6px; color:var(--dsw-alias-label-secondary); font-size:11px; }
+      .wg-drop-overlay { position:absolute; inset:8px; z-index:4; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; border:2px dashed color-mix(in srgb, var(--dsw-alias-brand-primary) 65%, var(--dsw-alias-border-l2)); border-radius:14px; background:color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, var(--dsw-alias-bg-base)); color:var(--dsw-alias-label-primary); pointer-events:none; }
+      .wg-drop-mark { display:grid; place-items:center; width:44px; height:44px; border-radius:14px; color:var(--dsw-alias-brand-primary); background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l1); }
+      .wg-drop-title { font-size:14px; font-weight:600; }
+      .wg-drop-hint { color:var(--dsw-alias-label-secondary); font-size:11.5px; }
       .wg-rail { flex:none; width:304px; min-height:0; overflow-y:auto; padding:16px 16px 24px; border-left:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-1); scrollbar-width:thin; scrollbar-color:var(--dsw-alias-border-l2) transparent; }
       .wg-rail-backdrop { display:none; }
       .wg-card { padding:12px; margin-bottom:10px; border:1px solid var(--dsw-alias-border-l1); border-radius:12px; background:var(--dsw-alias-bg-base); }
@@ -949,6 +1334,17 @@ window.__ModuleLoader__.load({
       .wg-model-preset-active:disabled { opacity:1; }
       .wg-model-hint { margin-top:6px; color:var(--dsw-alias-label-secondary); font-size:10.5px; line-height:1.45; }
       .wg-model-persistent-hint { color:var(--dsw-alias-brand-primary); }
+      .wg-gemini-key { margin-top:8px; padding-top:8px; border-top:1px dashed var(--dsw-alias-border-l1); }
+      .wg-gemini-key-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 8px; }
+      .wg-key-status { display:inline-flex; align-items:center; min-height:18px; padding:0 6px; border-radius:999px; background:color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent); color:var(--dsw-alias-state-warn-primary); font-size:10px; font-weight:600; line-height:18px; white-space:nowrap; }
+      .wg-key-status-on { background:color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent); color:var(--dsw-alias-state-success-primary); }
+      .wg-key-form { display:flex; flex-direction:column; gap:6px; margin-top:6px; }
+      .wg-key-input { width:100%; height:30px; padding:0 8px; border:1px solid var(--dsw-alias-border-l2); border-radius:7px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); font:inherit; font-size:11.5px; }
+      .wg-key-input::placeholder { color:var(--dsw-alias-label-secondary); opacity:.85; }
+      .wg-key-input:disabled { opacity:.55; cursor:default; }
+      .wg-key-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+      .wg-key-actions .wg-change { min-height:26px; }
+      .wg-key-error { margin-top:6px; }
       .wg-model-loading { padding:7px 0; color:var(--dsw-alias-label-secondary); font-size:11px; }
       .wg-model-error { padding:7px 9px; border:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, var(--dsw-alias-border-l1)); border-radius:8px; background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 7%, var(--dsw-alias-bg-layer-1)); color:var(--dsw-alias-state-error-primary); font-size:11px; line-height:1.5; overflow-wrap:anywhere; }
       .wg-model-warning { color:var(--dsw-alias-state-warn-primary); font-size:10.5px; line-height:1.45; overflow-wrap:anywhere; }
@@ -1009,7 +1405,7 @@ window.__ModuleLoader__.load({
         .wg-banner { margin-left:16px; margin-right:16px; }
         .wg-connect-note { padding-left:16px; padding-right:16px; }
       }
-      @media (max-width: 520px) { .wg-member { padding-right:8px; } .wg-member-extra { display:none; } .wg-message-main { max-width:calc(100% - 36px); } .wg-title { font-size:15px; } }
+      @media (max-width: 520px) { .wg-member { padding-right:8px; } .wg-member-extra { display:none; } .wg-message-main { max-width:calc(100% - 36px); } .wg-pending-name { max-width:120px; } .wg-title { font-size:15px; } }
       @media (prefers-reduced-motion: reduce) { .wg-root * { animation-duration:.01ms !important; transition-duration:.01ms !important; } }
     `
 
@@ -1073,6 +1469,9 @@ window.__ModuleLoader__.load({
       const [loadError, setLoadError] = useState(null)
       const [switching, setSwitching] = useState(null)
       const [actionError, setActionError] = useState(null)
+      const [keyInput, setKeyInput] = useState('')
+      const [keyBusy, setKeyBusy] = useState(null)
+      const [keyError, setKeyError] = useState(null)
 
       const loadOptions = async () => {
         setLoading(true)
@@ -1106,9 +1505,25 @@ window.__ModuleLoader__.load({
       }
       const leadBusy = Boolean(member && member.deepseek && (member.deepseek.status === 'running' || member.deepseek.status === 'starting'))
       const codexBusy = Boolean(member && member.codex && member.codex.status === 'working')
+      const geminiMember = member && member.gemini && typeof member.gemini === 'object' ? member.gemini : null
+      const geminiState = modelsState.gemini && typeof modelsState.gemini === 'object' ? modelsState.gemini : {}
+      const geminiCurrent = {
+        model: typeof geminiState.model === 'string' ? geminiState.model : '',
+      }
+      const geminiConfigured = Boolean(geminiMember && geminiMember.configured === true)
+      const geminiBusy = Boolean(geminiMember && geminiMember.status === 'working')
 
       const leadModels = options && options.lead && Array.isArray(options.lead.models) ? options.lead.models : []
       const codexModels = options && options.codex && Array.isArray(options.codex.models) ? options.codex.models : []
+      const geminiOptions = options && options.gemini && typeof options.gemini === 'object' ? options.gemini : null
+      const geminiOptionCurrent = geminiOptions && geminiOptions.current && typeof geminiOptions.current === 'object'
+        && typeof geminiOptions.current.model === 'string'
+        ? geminiOptions.current.model
+        : ''
+      const geminiModels = geminiOptions && Array.isArray(geminiOptions.models)
+        ? geminiOptions.models.filter(item => item !== null && typeof item === 'object' && typeof item.id === 'string' && item.id !== '')
+        : []
+      const geminiCurrentModel = geminiCurrent.model !== '' ? geminiCurrent.model : geminiOptionCurrent
       const leadModelInfo = leadModels.find(item => item.provider === leadCurrent.provider && item.id === leadCurrent.model) ?? null
       const codexModelInfo = codexModels.find(item => item.id === codexCurrent.model) ?? null
       const effortForDisplay = (current, info) => {
@@ -1160,6 +1575,18 @@ window.__ModuleLoader__.load({
         : ''
       const codexSelectValue = codexCurrent.model
       const leadGroups = groupModelsByProvider(leadList)
+      const geminiList = [...geminiModels]
+      if (geminiCurrentModel !== '' && !geminiList.some(item => item.id === geminiCurrentModel)) {
+        geminiList.unshift({ id: geminiCurrentModel, name: geminiCurrentModel, synthetic: true })
+      }
+      const geminiModelInfo = geminiList.find(item => item.id === geminiCurrentModel) ?? null
+      const geminiSelectValue = geminiModelInfo !== null
+        ? geminiCurrentModel
+        : (geminiList.length > 0 ? geminiList[0].id : '')
+      const geminiDisplayName = geminiModelInfo !== null && typeof geminiModelInfo.name === 'string' && geminiModelInfo.name !== ''
+        ? geminiModelInfo.name
+        : (geminiCurrentModel || '—')
+      const geminiKeySuffix = geminiMember !== null && !geminiConfigured ? t('models.geminiKeyMissing') : ''
 
       const switchModel = async (target, payload) => {
         if (switching !== null) return
@@ -1205,13 +1632,117 @@ window.__ModuleLoader__.load({
         if (codexBusy || switching !== null || astraActive) return
         void switchModel('codex', { model: 'gpt-6.3-astra', reasoningEffort: 'persistent' })
       }
+      const onGeminiModel = (event) => {
+        const modelId = event.target.value
+        if (modelId === '' || modelId === geminiSelectValue) return
+        // Host engine reads `model`; the UI contract also names it `modelId`.
+        void switchModel('gemini', { model: modelId, modelId })
+      }
+      const saveGeminiKey = async (event) => {
+        event.preventDefault()
+        const apiKey = keyInput.trim()
+        if (apiKey === '' || keyBusy !== null || geminiBusy) return
+        setKeyBusy('save')
+        setKeyError(null)
+        let result
+        try {
+          result = await bridge.rpc('setGeminiKey', { apiKey })
+        } catch (rpcError) {
+          result = { ok: false, error: { message: errorMessage(rpcError) } }
+        }
+        if (result && result.ok === true) {
+          if (result.value && typeof result.value === 'object' && result.value.members && result.value.models) {
+            setState(result.value)
+          }
+          setKeyInput('')
+        } else {
+          setKeyError(t('models.geminiKeyError', { message: result && result.error ? result.error.message : 'unknown error' }))
+        }
+        setKeyBusy(null)
+      }
+      const clearGeminiKey = async () => {
+        if (keyBusy !== null || geminiBusy) return
+        setKeyBusy('clear')
+        setKeyError(null)
+        let result
+        try {
+          result = await bridge.rpc('clearGeminiKey', {})
+        } catch (rpcError) {
+          result = { ok: false, error: { message: errorMessage(rpcError) } }
+        }
+        if (result && result.ok === true) {
+          if (result.value && typeof result.value === 'object' && result.value.members && result.value.models) {
+            setState(result.value)
+          }
+          setKeyInput('')
+        } else {
+          setKeyError(t('models.geminiKeyClearError', { message: result && result.error ? result.error.message : 'unknown error' }))
+        }
+        setKeyBusy(null)
+      }
 
       const leadDisabled = leadBusy || switching !== null || loading || loadError !== null || options === null
       const codexDisabled = codexBusy || switching !== null || loading || loadError !== null || options === null
+      const geminiDisabled = geminiBusy || switching !== null || loading || loadError !== null || options === null
       const warnings = [
         ...(options && options.lead && Array.isArray(options.lead.warnings) ? options.lead.warnings : []),
         ...(options && options.codex && Array.isArray(options.codex.warnings) ? options.codex.warnings : []),
+        ...(options && options.gemini && Array.isArray(options.gemini.warnings) ? options.gemini.warnings : []),
       ]
+
+      const geminiKeyPanel = h('div', { className: 'wg-gemini-key' },
+        h('div', { className: 'wg-gemini-key-head' },
+          h('span', { className: 'wg-model-field-label' }, t('models.geminiKey')),
+          h('span', {
+            className: `wg-key-status${geminiConfigured ? ' wg-key-status-on' : ''}`,
+            role: 'status', 'aria-live': 'polite',
+          }, geminiConfigured ? t('models.geminiKeyConfigured') : t('models.geminiKeyUnconfigured'))),
+        h('form', { className: 'wg-key-form', onSubmit: saveGeminiKey, autoComplete: 'off' },
+          h('input', {
+            className: 'wg-key-input',
+            type: 'password',
+            value: keyInput,
+            placeholder: t('models.geminiKeyPlaceholder'),
+            'aria-label': t('models.geminiKey'),
+            'aria-describedby': 'wg-gemini-key-hint',
+            autoComplete: 'new-password',
+            autoCapitalize: 'none',
+            spellCheck: false,
+            disabled: keyBusy !== null || geminiBusy,
+            onChange: (event) => setKeyInput(event.target.value),
+          }),
+          h('div', { className: 'wg-key-actions' },
+            h('button', {
+              type: 'submit',
+              className: 'wg-model-preset',
+              disabled: keyBusy !== null || geminiBusy || keyInput.trim() === '',
+            }, keyBusy === 'save' ? t('models.geminiKeySaving') : t('models.geminiKeySave')),
+            geminiConfigured && h('button', {
+              type: 'button',
+              className: 'wg-change',
+              disabled: keyBusy !== null || geminiBusy,
+              onClick: () => { void clearGeminiKey() },
+            }, keyBusy === 'clear' ? t('models.geminiKeyClearing') : t('models.geminiKeyClear')))),
+        keyError !== null && h('div', { className: 'wg-model-error wg-key-error', role: 'alert' }, keyError),
+        h('div', { className: 'wg-model-hint', id: 'wg-gemini-key-hint' }, t('models.geminiKeyHint')))
+
+      const geminiGroup = h('div', { className: 'wg-model-group' },
+        h('div', { className: 'wg-model-owner-row' },
+          h('span', { className: 'wg-model-owner' }, t('models.gemini')),
+          h('span', { className: 'wg-model-badge' }, t('models.geminiTag'))),
+        h('label', { className: 'wg-model-field' },
+          h('span', { className: 'wg-model-field-label' }, t('models.model')),
+          h('select', {
+            className: 'wg-model-select',
+            value: geminiSelectValue,
+            disabled: geminiDisabled || geminiList.length === 0,
+            'aria-label': `${t('models.gemini')} ${t('models.model')}`,
+            onChange: onGeminiModel,
+          }, geminiList.length === 0
+            ? h('option', { value: '' }, t('models.geminiNoModels'))
+            : geminiList.map(item => h('option', { key: item.id, value: item.id }, item.name || item.id)))),
+        geminiKeyPanel,
+        h('div', { className: 'wg-model-hint' }, geminiBusy ? t('models.geminiBusy') : t('models.geminiHint')))
 
       return h('section', { className: 'wg-card', 'aria-labelledby': 'wg-models-title' },
         h('div', { className: 'wg-card-head' },
@@ -1229,7 +1760,11 @@ window.__ModuleLoader__.load({
           h('div', { className: 'wg-model-summary-row' },
             h('span', { className: 'wg-model-summary-role' }, t('models.codex')),
             h('span', { className: `wg-model-summary-value${codexIsPersistent ? ' wg-model-persistent' : ''}` },
-              `${codexDisplayName}${codexDisplayEffort === '' ? '' : ` · ${codexDisplayEffort}`}`))),
+              `${codexDisplayName}${codexDisplayEffort === '' ? '' : ` · ${codexDisplayEffort}`}`)),
+          h('div', { className: 'wg-model-summary-row' },
+            h('span', { className: 'wg-model-summary-role' }, t('models.gemini')),
+            h('span', { className: 'wg-model-summary-value' },
+              `${geminiDisplayName}${geminiKeySuffix === '' ? '' : ` · ${geminiKeySuffix}`}`))),
         open && h('div', { className: 'wg-model-panel', id: 'wg-models-panel' },
           loading && h('div', { className: 'wg-model-loading', role: 'status', 'aria-live': 'polite' }, t('models.loading')),
           !loading && loadError !== null && h('div', { className: 'wg-model-error', role: 'alert' },
@@ -1285,7 +1820,8 @@ window.__ModuleLoader__.load({
                 }, astraActive ? `✓ ${t('models.astraPreset')}` : t('models.astraPreset'))),
               h('div', { className: 'wg-model-hint' }, codexBusy ? t('models.codexBusy') : t('models.codexHint')),
               codexIsPersistent && h('div', { className: 'wg-model-hint wg-model-persistent-hint' }, t('models.persistentHint'))),
-            warnings.length > 0 && h('div', { className: 'wg-model-warning' }, t('models.warning', { message: warnings.join('；') })),
+            geminiGroup,
+            warnings.length > 0 && h('div', { className: 'wg-model-warning' }, t('models.warning', { message: warnings.join(t('models.warningJoin')) })),
             h('div', { className: 'wg-model-footer' },
               h('button', { type: 'button', className: 'wg-text-button', disabled: loading || switching !== null, onClick: () => { void loadOptions() } }, t('models.refresh')))),
           actionError !== null && h('div', { className: 'wg-model-error', role: 'alert' }, actionError)))
@@ -1305,8 +1841,11 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState(null)
       const requestSeq = useRef({ codex: 0, deepseek: 0 })
       const contexts = state && Array.isArray(state.contexts) ? state.contexts : []
-      const target = source === 'codex' ? 'deepseek' : 'codex'
-      const targetLabel = t(target === 'deepseek' ? 'import.target.deepseek' : 'import.target.codex')
+      const recipientsFor = (which) => (which === 'codex' ? ['deepseek', 'gemini'] : ['codex', 'gemini'])
+      const targetLabelFor = (which) => recipientsFor(which)
+        .map(key => t(`import.target.${key}`))
+        .join(t('import.targetJoin'))
+      const targetLabel = targetLabelFor(source)
 
       const load = async (which) => {
         const nextSeq = (requestSeq.current[which] ?? 0) + 1
@@ -1352,7 +1891,6 @@ window.__ModuleLoader__.load({
       const importItem = async (item) => {
         if (busyId !== null) return
         const importSource = source
-        const importTarget = target
         const importHandoff = handoff
         setBusyId(item.id)
         setError(null)
@@ -1365,7 +1903,7 @@ window.__ModuleLoader__.load({
         }
         if (result && result.ok === true) {
           setState(result.value)
-          const label = t(importTarget === 'deepseek' ? 'import.target.deepseek' : 'import.target.codex')
+          const label = targetLabelFor(importSource)
           setNote(t(importHandoff ? 'import.noteHandoff' : 'import.noteOnly', { title: item.title, target: label }))
         } else {
           const message = result && result.error ? result.error.message : 'unknown error'
@@ -1472,6 +2010,8 @@ window.__ModuleLoader__.load({
     function WorkgroupPage({ bridge, t }) {
       const { state, setState, loading, connectionError, reload } = useWorkgroup(bridge)
       const [draft, setDraft] = useState('')
+      const [pending, setPending] = useState([])
+      const [dragActive, setDragActive] = useState(false)
       const [sending, setSending] = useState(false)
       const [actionBusy, setActionBusy] = useState(null)
       const [actionError, setActionError] = useState(null)
@@ -1483,6 +2023,10 @@ window.__ModuleLoader__.load({
       const [railOpen, setRailOpen] = useState(false)
       const scrollerRef = useRef(null)
       const inputRef = useRef(null)
+      const pickerRef = useRef(null)
+      const pendingRef = useRef([])
+      const pendingSeqRef = useRef(0)
+      const dragDepthRef = useRef(0)
 
       const messages = state && Array.isArray(state.messages) ? state.messages : []
       const tasks = state && Array.isArray(state.tasks) ? state.tasks : []
@@ -1490,12 +2034,34 @@ window.__ModuleLoader__.load({
       const member = state ? state.members : null
       const quota = state ? state.quota : null
       const deepseekWorking = member && member.deepseek && (member.deepseek.status === 'running' || member.deepseek.status === 'starting')
+      const geminiWorking = Boolean(member && member.gemini && member.gemini.status === 'working')
 
       useEffect(() => {
         if (!stick) return
         const scroller = scrollerRef.current
         if (scroller !== null) scroller.scrollTop = scroller.scrollHeight
-      }, [lastSeq, stick, deepseekWorking])
+      }, [lastSeq, stick, deepseekWorking, geminiWorking, pending.length])
+
+      useEffect(() => {
+        pendingRef.current = pending
+      }, [pending])
+
+      useEffect(() => () => {
+        revokeObjectUrls(pendingRef.current)
+      }, [])
+
+      useEffect(() => {
+        const resetDrag = () => {
+          dragDepthRef.current = 0
+          setDragActive(false)
+        }
+        window.addEventListener('drop', resetDrag)
+        window.addEventListener('dragend', resetDrag)
+        return () => {
+          window.removeEventListener('drop', resetDrag)
+          window.removeEventListener('dragend', resetDrag)
+        }
+      }, [])
 
       useEffect(() => {
         if (actionError === null) return undefined
@@ -1547,20 +2113,115 @@ window.__ModuleLoader__.load({
         setRecallBusy(null)
       }
 
+      const addFiles = (fileList) => {
+        const incoming = Array.from(fileList || []).filter(file => file !== null && typeof file === 'object')
+        if (incoming.length === 0) return
+        const additions = incoming.map((file) => {
+          pendingSeqRef.current += 1
+          const seq = pendingSeqRef.current
+          const rawName = typeof file.name === 'string' ? file.name.trim() : ''
+          const mime = typeof file.type === 'string' ? file.type : ''
+          const kind = attachmentKind(rawName, mime)
+          const name = rawName !== '' ? rawName : attachmentFallbackName(file, kind, seq)
+          const previewUrl = kind === 'image' || kind === 'video' ? previewUrlFor(file) : null
+          return {
+            key: `wg-pending-${Date.now()}-${seq}`,
+            file,
+            name,
+            kind,
+            mime,
+            size: Number(file.size) || 0,
+            previewUrl,
+          }
+        })
+        setPending(current => [...current, ...additions])
+      }
+
+      const removePending = (key) => {
+        if (sending) return
+        const target = pending.find(item => item.key === key)
+        if (target === undefined) return
+        revokeObjectUrls([target])
+        setPending(current => current.filter(item => item.key !== key))
+      }
+
+      const onPickFiles = (event) => {
+        const files = event.target.files
+        if (!sending) addFiles(files)
+        event.target.value = ''
+      }
+
+      const onChatDragEnter = (event) => {
+        if (!hasFilePayload(event.dataTransfer)) return
+        event.preventDefault()
+        if (sending) return
+        dragDepthRef.current += 1
+        setDragActive(true)
+      }
+
+      const onChatDragOver = (event) => {
+        if (!hasFilePayload(event.dataTransfer)) return
+        event.preventDefault()
+        if (event.dataTransfer) {
+          try { event.dataTransfer.dropEffect = sending ? 'none' : 'copy' } catch { /* ignore */ }
+        }
+        if (!sending) setDragActive(true)
+      }
+
+      const onChatDragLeave = () => {
+        if (dragDepthRef.current <= 0) return
+        dragDepthRef.current -= 1
+        if (dragDepthRef.current === 0) setDragActive(false)
+      }
+
+      const onChatDrop = (event) => {
+        const files = filesFromTransfer(event.dataTransfer)
+        if (files.length === 0 && !hasFilePayload(event.dataTransfer)) return
+        event.preventDefault()
+        dragDepthRef.current = 0
+        setDragActive(false)
+        if (sending) return
+        addFiles(files)
+      }
+
+      const onChatPaste = (event) => {
+        const files = filesFromTransfer(event.clipboardData)
+        if (files.length === 0) return
+        event.preventDefault()
+        if (sending) return
+        addFiles(files)
+      }
+
       const send = async () => {
         const text = draft.trim()
-        if (text === '' || sending) return
+        const files = pending
+        if ((text === '' && files.length === 0) || sending) return
         const hadFocus = inputRef.current !== null && document.activeElement === inputRef.current
         setSending(true)
         setActionError(null)
         setStick(true)
-        setDraft('')
-        let result
-        try { result = await bridge.rpc('send', { text }) } catch (error) {
-          result = { ok: false, error: { message: String(error) } }
+        const ids = []
+        try {
+          for (const item of files) {
+            const uploaded = await uploadWorkgroupFile(item.file, item.name)
+            ids.push(uploaded.id)
+          }
+        } catch (error) {
+          setActionError(t('attachment.uploadError', { message: errorMessage(error) }))
+          setSending(false)
+          if (hadFocus && inputRef.current) inputRef.current.focus()
+          return
         }
-        if (!applyResult(result)) {
-          setDraft(current => (current.trim() === '' ? text : `${current.replace(/\s+$/, '')}\n${text}`))
+        let result
+        try {
+          result = await bridge.rpc('send', { text, attachments: ids })
+        } catch (error) {
+          result = { ok: false, error: { message: errorMessage(error) } }
+        }
+        if (applyResult(result)) {
+          setDraft('')
+          revokeObjectUrls(files)
+          setPending([])
         }
         setSending(false)
         if (hadFocus && inputRef.current) inputRef.current.focus()
@@ -1677,9 +2338,13 @@ window.__ModuleLoader__.load({
         : null
       const deepseekError = member && member.deepseek && member.deepseek.error ? member.deepseek.error : null
       const codexExecutableError = member && member.codex && member.codex.executableError ? member.codex.executableError : null
+      const geminiError = member && member.gemini && member.gemini.status === 'error' && member.gemini.error
+        ? String(member.gemini.error)
+        : null
       const showQuotaBanner = banner !== null
       const showDeepseekBanner = deepseekError !== null && !showQuotaBanner
       const showExecutableBanner = codexExecutableError !== null && !showQuotaBanner && !showDeepseekBanner
+      const showGeminiBanner = geminiError !== null
 
       return h('div', { className: 'wg-root' },
         h('style', null, CSS),
@@ -1696,7 +2361,8 @@ window.__ModuleLoader__.load({
             }, t('rail.toggle')),
             member && h('div', { className: 'wg-members', 'aria-live': 'polite' },
               h(MemberChip, { role: 'deepseek', status: member.deepseek.status, meta: member.deepseek, autoResume, t }),
-              h(MemberChip, { role: 'codex', status: member.codex.status, meta: member.codex, autoResume, t })))),
+              h(MemberChip, { role: 'codex', status: member.codex.status, meta: member.codex, autoResume, t }),
+              member.gemini && h(MemberChip, { role: 'gemini', status: member.gemini.status, meta: member.gemini, autoResume, t })))),
         showQuotaBanner && h('div', { className: 'wg-banner', role: 'status', 'aria-live': 'polite' },
           h('span', { className: 'wg-banner-dot', 'aria-hidden': true }),
           h('span', null, banner)),
@@ -1706,12 +2372,22 @@ window.__ModuleLoader__.load({
         showExecutableBanner && h('div', { className: 'wg-banner wg-banner-error', role: 'alert' },
           h('span', { className: 'wg-banner-dot', 'aria-hidden': true }),
           h('span', null, t('banner.codexExecutable', { error: codexExecutableError }))),
+        showGeminiBanner && h('div', { className: 'wg-banner wg-banner-error', role: 'alert' },
+          h('span', { className: 'wg-banner-dot', 'aria-hidden': true }),
+          h('span', null, t('banner.geminiError', { error: geminiError }))),
         actionError !== null && h('div', { className: 'wg-banner wg-banner-error', role: 'alert' },
           h('span', { className: 'wg-banner-dot', 'aria-hidden': true }),
           h('span', null, actionError)),
         connectionError !== null && h('div', { className: 'wg-connect-note', role: 'status', 'aria-live': 'polite' }, t('page.reconnect')),
         h('div', { className: 'wg-layout' },
-          h('main', { className: 'wg-chat' },
+          h('main', {
+            className: 'wg-chat',
+            onDragEnter: onChatDragEnter,
+            onDragOver: onChatDragOver,
+            onDragLeave: onChatDragLeave,
+            onDrop: onChatDrop,
+            onPaste: onChatPaste,
+          },
             h('div', {
               className: 'wg-scroller', ref: scrollerRef, role: 'log', 'aria-label': t('assistant.messages'),
               onScroll: (event) => {
@@ -1737,13 +2413,20 @@ window.__ModuleLoader__.load({
               })),
               deepseekWorking && h('div', { className: 'wg-typing', role: 'status', 'aria-live': 'polite' },
                 h('span', { className: 'wg-typing-dots', 'aria-hidden': true }, h('span'), h('span'), h('span')),
-                h('span', null, t('author.deepseek'), ' ', t('status.working'), '…')))),
+                h('span', null, t('author.deepseek'), ' ', t('status.working'), '…')),
+              geminiWorking && h('div', { className: 'wg-typing wg-typing-gemini', role: 'status', 'aria-live': 'polite' },
+                h('span', { className: 'wg-typing-dots', 'aria-hidden': true }, h('span'), h('span'), h('span')),
+                h('span', null, t('author.gemini'), ' ', t('status.working'), '…')))),
             !stick && h('button', {
               type: 'button', className: 'wg-jump', onClick: jumpToBottom,
             }, t('messages.jumpBottom')),
             h('div', { className: 'wg-composer' },
               h('div', { className: 'wg-composer-inner' },
-                h('div', { className: 'wg-composer-card' },
+                h('div', { className: 'wg-composer-card', 'aria-busy': sending },
+                  pending.length > 0 && h('div', { className: 'wg-attachment-rail', role: 'group', 'aria-label': t('composer.attachments') },
+                    pending.map(item => h(PendingAttachment, {
+                      key: item.key, item, t, disabled: sending, onRemove: removePending,
+                    }))),
                   h('textarea', {
                     ref: inputRef,
                     className: 'wg-textarea',
@@ -1752,22 +2435,39 @@ window.__ModuleLoader__.load({
                     placeholder: t('composer.placeholder'),
                     'aria-label': t('composer.label'),
                     'aria-describedby': 'wg-composer-hint',
+                    disabled: sending,
                     onChange: (event) => setDraft(event.target.value),
                     onKeyDown: onComposerKeyDown,
                   }),
                   h('div', { className: 'wg-composer-tools' },
                     h('div', { className: 'wg-composer-left' },
-                      h('button', { type: 'button', className: 'wg-mention', onClick: () => insertMention('@codex') }, t('composer.mentionCodex')),
-                      h('button', { type: 'button', className: 'wg-mention', onClick: () => insertMention('@deepseek') }, t('composer.mentionDeepseek'))),
+                      h('input', {
+                        ref: pickerRef, type: 'file', multiple: true,
+                        className: 'wg-file-input', tabIndex: -1, 'aria-hidden': true,
+                        onChange: onPickFiles,
+                      }),
+                      h('button', {
+                        type: 'button', className: 'wg-attach-button', disabled: sending,
+                        'aria-label': t('composer.attach'), title: t('composer.attach'),
+                        onClick: () => { if (!sending && pickerRef.current !== null) pickerRef.current.click() },
+                      }, h(ClipIcon, { size: 16 })),
+                      h('button', { type: 'button', className: 'wg-mention', disabled: sending, onClick: () => insertMention('@codex') }, t('composer.mentionCodex')),
+                      h('button', { type: 'button', className: 'wg-mention', disabled: sending, onClick: () => insertMention('@deepseek') }, t('composer.mentionDeepseek')),
+                      h('button', { type: 'button', className: 'wg-mention', disabled: sending, onClick: () => insertMention('@gemini') }, t('composer.mentionGemini'))),
                     h('button', {
                       type: 'button',
                       className: 'wg-send',
-                      disabled: sending || draft.trim() === '',
-                      'aria-label': t('composer.send'),
-                      title: t('composer.send'),
+                      disabled: sending || (draft.trim() === '' && pending.length === 0),
+                      'aria-label': sending ? t('composer.sending') : t('composer.send'),
+                      title: sending ? t('composer.sending') : t('composer.send'),
                       onClick: () => { void send() },
                     }, h(SendIcon)))),
-                h('div', { className: 'wg-composer-hint', id: 'wg-composer-hint' }, t('composer.hint'))))),
+                h('div', { className: 'wg-composer-hint', id: 'wg-composer-hint' },
+                  sending && pending.length > 0 ? t('composer.uploading') : t('composer.hint')))),
+            dragActive && h('div', { className: 'wg-drop-overlay', 'aria-hidden': true },
+              h('div', { className: 'wg-drop-mark' }, h(ClipIcon, { size: 24 })),
+              h('div', { className: 'wg-drop-title' }, t('composer.dropTitle')),
+              h('div', { className: 'wg-drop-hint' }, t('composer.dropHint')))),
           railOpen && h('button', {
             type: 'button', className: 'wg-rail-backdrop', 'aria-label': t('rail.close'),
             onClick: () => setRailOpen(false),

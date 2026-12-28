@@ -41,11 +41,47 @@ export function createDispatchTool(engine) {
   }
 }
 
+/**
+ * Scoped to the room lead only. Ask Gemini for multimodal / long-context /
+ * second-opinion analysis; the answer is posted to the group and returned to
+ * the lead as a tool result so it can continue with Codex or respond.
+ */
+export function createAskGeminiTool(engine) {
+  return {
+    name: 'workgroup_ask_gemini',
+    description: '请 Gemini 成员分析问题并返回结论；回复会同时发到工作组群聊。适合图片/视频/PDF/长文档、跨材料研究、需要独立第二意见或交叉复核的场景；如需分析用户随消息附带的附件，可传 attachmentIds（不传则默认使用最近一条带附件的用户消息）。不要用它执行改文件或跑测试。',
+    parameters: {
+      type: 'object',
+      properties: {
+        question: {
+          type: 'string',
+          description: '给 Gemini 的具体问题；写清要分析的材料、关注点和希望它核查的风险。',
+        },
+        attachmentIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选：要分析的附件 ID 列表（来自用户消息中的 attachmentId=...）。不传时默认用最近一条带附件的用户消息。',
+        },
+      },
+      required: ['question'],
+      additionalProperties: false,
+    },
+    output: textOutput(),
+    async execute(args) {
+      const result = await engine.askGeminiFromLead({
+        question: args.question,
+        attachmentIds: Array.isArray(args.attachmentIds) ? args.attachmentIds : undefined,
+      })
+      return result.text
+    },
+  }
+}
+
 /** Available to ordinary DSH sessions so they can send work into the room. */
 export function createRoomSendTool(engine) {
   return {
     name: 'workgroup_send',
-    description: '把一条消息或任务发送到「Codex 工作组」聊天窗口，由一个 DeepSeek 领队和本机 Codex 协作处理。消息里写 @codex 可直接指定 Codex，写 @deepseek 可直接指定 DeepSeek 领队；不写则由领队判断。该工具立即返回，后台任务结果会出现在工作组窗口里。',
+    description: '把一条消息或任务发送到「Codex 工作组」聊天窗口，由 DeepSeek 领队、本机 Codex 和 Gemini 协作处理。消息里写 @codex 可直接指定 Codex，写 @gemini 可直接指定 Gemini，写 @deepseek 可直接指定 DeepSeek 领队；不写则由领队判断。该工具立即返回，后台任务结果会出现在工作组窗口里。',
     parameters: {
       type: 'object',
       properties: {
@@ -94,7 +130,7 @@ export function createRoomInspectTool(engine) {
 export function createRoomControlTool(engine) {
   return {
     name: 'workgroup_control',
-    description: '维护「Codex 工作组」的本地设置和任务：设置 Codex 程序路径、切换自动审查/自动续跑/沙箱、更换工作目录、取消或重试任务；也可以列出/导入 Codex 或 DeepSeek 历史对话作为只读交接上下文，以及查看/切换 DeepSeek 领队与 Codex 的模型和思考强度（支持 GPT-6.3-Astra 的持续思考 persistent）。只影响本机工作组；导入时 handoff 才会唤醒另一位 AI。',
+    description: '维护「Codex 工作组」的本地设置和任务：设置 Codex 程序路径、切换自动审查/自动续跑/沙箱、更换工作目录、取消或重试任务；也可以列出/导入 Codex 或 DeepSeek 历史对话作为只读交接上下文，以及查看/切换 DeepSeek 领队、Codex 与 Gemini 的模型和思考强度（支持 GPT-6.3-Astra 的持续思考 persistent）。只影响本机工作组；导入时 handoff 会同时唤醒除上下文所属方之外的另外两个 AI（按分工只读阅读，Gemini 提供独立第二意见，不唤醒上下文所属方）。',
     parameters: {
       type: 'object',
       properties: {
@@ -135,7 +171,7 @@ export function createRoomControlTool(engine) {
         contextSource: {
           type: 'string',
           enum: ['codex', 'deepseek'],
-          description: 'list_context_sources / import_context 时使用：历史对话来源。Codex 历史会交给 DeepSeek 领队，DeepSeek 历史会交给 Codex。',
+          description: 'list_context_sources / import_context 时使用：历史对话来源。Codex 历史会同时交给 DeepSeek 领队和 Gemini；DeepSeek 历史会同时交给 Codex 和 Gemini（只读准备）。',
         },
         contextId: {
           type: 'string',
@@ -143,12 +179,12 @@ export function createRoomControlTool(engine) {
         },
         handoff: {
           type: 'boolean',
-          description: 'import_context 时可选：是否在导入后立即让另一位 AI 只读阅读并整理下一步，默认 true；false 表示只写入工作区。',
+          description: 'import_context 时可选：是否在导入后立即让另外两个 AI 只读阅读并整理下一步，默认 true；false 表示只写入工作区。',
         },
         modelTarget: {
           type: 'string',
-          enum: ['lead', 'codex'],
-          description: 'set_model 时使用：lead 表示 DeepSeek 领队，codex 表示 Codex 任务模型。',
+          enum: ['lead', 'codex', 'gemini'],
+          description: 'set_model 时使用：lead 表示 DeepSeek 领队，codex 表示 Codex 任务模型，gemini 表示 Gemini 模型。',
         },
         modelProvider: {
           type: 'string',
@@ -225,9 +261,11 @@ export function createRoomControlTool(engine) {
             handoff: args.handoff !== false,
           })
           const latest = Array.isArray(state.contexts) && state.contexts.length > 0 ? state.contexts[state.contexts.length - 1] : null
+          const targetLabels = { deepseek: 'DeepSeek 领队', codex: 'Codex', gemini: 'Gemini' }
+          const targets = latest !== null && Array.isArray(latest.targets) ? latest.targets : (latest !== null ? [latest.target] : [])
           const summary = latest === null
             ? '导入完成。'
-            : `已导入「${latest.title}」→ ${latest.target === 'codex' ? 'Codex' : 'DeepSeek 领队'}。\n- 阅读版：${latest.transcriptRel}\n- 原始记录：${latest.rawRel}`
+            : `已导入「${latest.title}」→ ${targets.map(target => targetLabels[target] ?? target).join('、')}。\n- 阅读版：${latest.transcriptRel}\n- 原始记录：${latest.rawRel}`
           return `${summary}\n\n${engine.describe(3)}`
         }
         case 'list_model_options': {
@@ -248,11 +286,18 @@ export function createRoomControlTool(engine) {
             lines.push(`- ${item.id} — ${item.name}${efforts ? ` [${efforts}]` : ''}`)
           }
           if (codex.warnings.length > 0) lines.push(`  提示：${codex.warnings.join('；')}`)
+          lines.push('')
+          const gemini = options.gemini
+          lines.push(`Gemini 当前：${gemini.current.model}（${gemini.configured ? '已配置 API Key' : '未配置 API Key'}）`)
+          for (const item of gemini.models) {
+            lines.push(`- ${item.id} — ${item.name}${item.description ? `（${item.description}）` : ''}`)
+          }
+          if (gemini.warnings.length > 0) lines.push(`  提示：${gemini.warnings.join('；')}`)
           return lines.join('\n')
         }
         case 'set_model': {
-          if (args.modelTarget !== 'lead' && args.modelTarget !== 'codex') {
-            throw new Error('set_model 需要 modelTarget=lead 或 codex')
+          if (args.modelTarget !== 'lead' && args.modelTarget !== 'codex' && args.modelTarget !== 'gemini') {
+            throw new Error('set_model 需要 modelTarget=lead、codex 或 gemini')
           }
           await engine.setModel({
             target: args.modelTarget,

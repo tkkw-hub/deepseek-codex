@@ -1,22 +1,24 @@
 # Codex 工作组
 
-> 在 DeepSeek Harness（DSH）里，把 **DeepSeek 领队** 和本机 **Codex CLI** 放进同一个工作群聊窗口：领队负责拆解、分流、小任务和审查，Codex 负责需要深度编码、多文件改动或长链路推理的本地任务。
+> 在 DeepSeek Harness（DSH）里，把 **DeepSeek 领队**、本机 **Codex CLI** 和 **Gemini** 放进同一个工作群聊窗口：领队负责拆解、分流、小任务和审查，Codex 负责需要深度编码、多文件改动或长链路推理的本地任务，Gemini 负责图片/视频/PDF/长文档分析与独立第二意见。
 
-> **English overview:** Codex Workgroup is an unofficial DeepSeek Harness plugin that puts a DeepSeek lead and the local OpenAI Codex CLI worker in one sidebar room. It provides lead triage, a serial Codex queue, automatic review, quota-aware resume, per-AI model/reasoning switching (including GPT-6.3-Astra `persistent`), and read-only historical-conversation handoff.
+> **English overview:** Codex Workgroup is an unofficial DeepSeek Harness plugin that puts a DeepSeek lead, the local OpenAI Codex CLI worker, and Gemini (Google AI Studio API) in one sidebar room. It provides lead triage, a serial Codex queue, automatic review, quota-aware resume, three-model division of labor, Gemini multimodal/long-context analysis, drag-and-drop attachments, read-only historical-conversation handoff to both non-source AIs, and per-AI model switching (including GPT-6.3-Astra `persistent`).
 
-- **当前版本**：`0.2.0`（早期公开版本，行为与接口可能随 DSH 更新调整）
+- **当前版本**：`0.3.0`（早期公开版本，行为与接口可能随 DSH 更新调整）
 - **验证环境**：Windows 11、DSH `0.3.0-rc.2`、Codex Desktop 26.x
 - **GitHub 仓库**：[tkkw-hub/deepseek-codex](https://github.com/tkkw-hub/deepseek-codex)
 - **许可证**：MIT（见 [LICENSE](LICENSE)）
-- **性质**：社区非官方插件，与 OpenAI、DeepSeek 没有隶属或背书关系
+- **性质**：社区非官方插件，与 OpenAI、DeepSeek、Google 没有隶属或背书关系
 
-## 为什么是双 AI 工作组
+## 为什么是三个 AI 工作组
 
 - **领队先判断**：信息查询、总结、文案、单文件小改、简单脚本、检查数据、拆解需求等小任务由 DeepSeek 领队直接用工具完成，不消耗 Codex 的限时额度。
 - **Codex 做重活**：多文件修改、需要真实运行验证的修复、长链路编码任务交给本机 Codex；它在本地工作区里运行，能看到真实文件和测试结果。
+- **Gemini 补多模态和长上下文**：图片、视频、音频、PDF、超长文档、跨材料研究和独立第二意见交给 Gemini；它直接调用 Google AI Studio 的 Gemini API，不占用 Codex 的限时额度。
 - **自动闭环**：Codex 完成后，结果自动贴回群聊并唤醒领队审查；领队可以核对文件、运行测试、派修复任务或接手小任务。
-- **可交接上下文**：可以把原有 Codex 或 DeepSeek 对话导出到工作区，让另一位 AI 先只读阅读、整理下一步，再开始工作。
-- **模型可控**：DeepSeek 领队和 Codex 可以分别切换模型与思考强度；Codex 支持 GPT-6.3-Astra 的「持续思考」（`persistent`）模式。
+- **可交接上下文**：可以把原有 Codex 或 DeepSeek 对话导出到工作区；开启交接时，会**同时激活除上下文所属方之外的另外两个 AI** 只读阅读并给出结论。
+- **附件进入群聊**：可以把文件、图片、视频直接拖进输入框；Gemini 直接分析媒体，DeepSeek/Codex 可按工作区路径读取。
+- **模型可控**：DeepSeek 领队、Codex、Gemini 可以分别切换模型；Codex 支持 GPT-6.3-Astra 的「持续思考」（`persistent`）模式。
 
 ## 功能亮点
 
@@ -25,8 +27,11 @@
 - Codex 完成后自动审查（默认最多 2 轮自动复查），审查要求基于文件和测试证据。
 - 识别 Codex 限时额度错误，记录恢复时间；到点自动续跑等待中的任务（可关闭），无法解析恢复时间时使用保守回退间隔。
 - 右侧「模型与思考」：可切换 DeepSeek 领队模型/思考强度与 Codex 模型/思考强度；带「GPT-6.3-Astra · 持续思考」快捷按钮。
+- 右侧「模型与思考」同时提供 Gemini 模型选择和 Gemini API Key 设置（密钥写入 DSH 凭据，界面不回显、不进入群聊或状态文件）。
+- 三模型分工与路由：`@gemini` 直达 Gemini；带图片/视频/音频/PDF 的无点名消息自动交给 Gemini；`@codex` 直达 Codex；其他消息/多成员点名由 DeepSeek 领队统筹；领队可调用 `workgroup_ask_gemini`。
+- 拖拽/粘贴附件：输入框支持文件、图片、视频，带缩略图/视频预览和移除；附件显示在群聊消息中，可点击查看/下载；文件保存在工作区 `.workgroup/uploads/`。
 - 历史对话导入：Codex 和 DeepSeek 对话都会导出为阅读版 Markdown、完整原始记录和（DeepSeek 历史的）图片资源。
-- 交接默认只读准备：接收方先汇报进展、风险和下一步建议；用户确认后再执行。
+- 交接默认只读准备：另外两个 AI 同时阅读；DeepSeek 领队主导接手，Gemini 提供独立第二意见，Codex 在适用时执行只读交接任务；用户确认后再执行。
 - 消息撤回：你发出的消息可在气泡标题行撤回；尚未开始的排队任务/领队唤醒会一并取消，已开始的 AI 处理不会回滚。
 - `workgroup_send` / `workgroup_inspect` / `workgroup_control` 桥接工具，让普通 DSH 会话也能把任务送进工作组。
 - 中文/英文界面；状态本地持久化；插件重启/领队会话恢复；零依赖测试套件。
@@ -35,25 +40,28 @@
 
 ```mermaid
 flowchart TD
-    U["用户"] -->|"群消息 / @deepseek"| R["工作组窗口"]
+    U["用户"] -->|"群消息 / 附件 / @deepseek"| R["工作组窗口"]
     U -->|"@codex"| Q["Codex 串行队列"]
+    U -->|"@gemini / 图片、视频、PDF"| G["Gemini API"]
     R --> L["DeepSeek 领队"]
     L -->|"小任务：直接用 DSH 工具"| W["工作区"]
     L -->|"workgroup_dispatch_codex"| Q
+    L -->|"workgroup_ask_gemini"| G
     Q --> C["本地 Codex CLI"]
     C --> W
     C -->|"JSONL 结果"| R
+    G -->|"多模态/长上下文/第二意见"| R
     R -->|"默认自动审查唤醒"| L
     L -->|"审查、修复或继续派单"| R
 ```
 
 典型过程：
 
-1. 你发一条消息。没有点名时，消息先到 DeepSeek 领队。
-2. 领队判断是自己做还是交给 Codex。需要 Codex 时，它调用 `workgroup_dispatch_codex` 提交一份完整、自包含的任务说明。
-3. Codex 在工作区里执行；过程中可以在群里继续发消息，不影响当前任务。
+1. 你发一条消息。没有点名、且不带图片/视频/音频/PDF 时，消息先到 DeepSeek 领队。
+2. 领队判断是自己做、交给 Codex，还是请 Gemini 分析；需要 Codex 时调用 `workgroup_dispatch_codex`，需要 Gemini 时调用 `workgroup_ask_gemini`。
+3. Codex 在工作区里执行；Gemini 独立分析媒体/长文；过程中可以在群里继续发消息，不影响当前任务。
 4. Codex 完成后，结果自动贴到群里，系统（在自动审查开启时）唤醒领队核对并给出结论和 1～2 条主动建议。
-5. 领队发现问题时可以派修复任务给 Codex；达到自动复查上限后，由领队接手或把决定交给你。
+5. 领队发现问题时可以派修复任务给 Codex，或请 Gemini 复核；达到自动复查上限后，由领队接手或把决定交给你。
 
 ## 环境要求
 
@@ -62,6 +70,7 @@ flowchart TD
 | DeepSeek Harness | 支持插件 bundle 的 DSH 桌面版；`package.json` 声明 `engines.dsh: "^0.3.0-rc.2"`，在 `0.3.0-rc.2` 上开发和验证 |
 | 操作系统 | 主要在 Windows 10/11 验证。macOS/Linux 只有部分回退逻辑（例如 `codex` on PATH），尚未实测 |
 | Codex | 已安装并登录的 OpenAI Codex Desktop，或其本地 Codex CLI；Windows 下会自动查找 MSIX 内置的 `codex.exe`，也可用 `CODEX_CLI_PATH` 指定 |
+| Gemini | Google AI Studio 的 Gemini API Key（免费层级可用 `gemini-3.5-flash`；`gemini-4-*` 等前沿模型需要付费 API Key / AI Pro API credits）。网络需要能访问 `generativelanguage.googleapis.com`；插件会优先使用系统代理 |
 | DSH 模型 | 领队需要一个可用的 DSH 模型路由（如 `deepseek-account`）；如果要把领队切到 GPT-6 Astra，需要 DSH 的 `openai-codex` 路由已配置 |
 | 运行时 | 无需额外 npm 依赖、无需构建。DSH 自带 Node.js 运行时 |
 
@@ -93,10 +102,11 @@ D:\dsh-plugins\codex-workgroup
 ### 3. 首次配置
 
 1. 打开左侧「工作组」。
-2. 在右侧 **工作目录** 里选择你要让两位 AI 操作的本地项目目录。
-3. 可选：在 **模型与思考** 里切换模型/思考强度。
-4. 如果页面顶部提示找不到 Codex：确认已安装 Codex Desktop；或在启动 DSH 前把 `CODEX_CLI_PATH` 设置为 `codex.exe` / `codex` 的绝对路径；也可以在可信 DSH 会话中调用 `workgroup_control` 的 `set_codex_executable` 操作。
-5. 发一条消息开始工作。
+2. 在右侧 **工作目录** 里选择你要让三个 AI 操作的本地项目目录。
+3. 在 **模型与思考** 的 Gemini 区域填入 Google AI Studio API Key 并保存；密钥只写入 DSH 凭据（`GEMINI_API_KEY`），不会回显或进入群聊。
+4. 可选：在 **模型与思考** 里切换 DeepSeek 领队 / Codex / Gemini 的模型或思考强度。
+5. 如果页面顶部提示找不到 Codex：确认已安装 Codex Desktop；或在启动 DSH 前把 `CODEX_CLI_PATH` 设置为 `codex.exe` / `codex` 的绝对路径；也可以在可信 DSH 会话中调用 `workgroup_control` 的 `set_codex_executable` 操作。
+6. 发一条消息开始工作，或把图片/视频/文件拖进输入框。
 
 > `cordis.patch.yml` 默认不写死工作目录。首次安装后请在工作组右栏选择项目；高级用户也可以在自己的安装副本里取消 `workspace` 注释并填写默认绝对路径。
 
@@ -113,8 +123,10 @@ D:\dsh-plugins\codex-workgroup
 | --- | --- |
 | `帮我检查这个项目的 README 和启动脚本，列出运行测试的最短步骤` | 交给 DeepSeek 领队；它通常自己读文件并回答 |
 | `@codex 修复 tests 中的失败用例，运行测试并汇报` | 绕过领队，直接创建一个 Codex 任务；完成后默认由领队自动审查 |
+| `@gemini 看看这张截图，列出最需要改的三个界面问题` | 绕过领队，直接调用 Gemini；把图片拖进输入框即可一起发送 |
 | `@deepseek 总结这个目录的结构` | 只唤醒 DeepSeek 领队 |
-| `@deepseek @codex 这个问题你们一起看下` | 交给领队判断由谁处理或拆分；系统不会直接派给 Codex |
+| `@deepseek @codex 这个问题你们一起看下` | 交给领队统筹：需要时派 Codex，并可调用 `workgroup_ask_gemini` |
+| `@deepseek @gemini 一起分析这张图和方案` | 交给领队统筹；领队可用 `workgroup_ask_gemini` 请 Gemini 分析附件 |
 | `继续` / `按你的建议下一步` | 在读完交接摘要后推进；明确要 Codex 执行时可用 `@codex` 交办 |
 
 建议：
@@ -130,10 +142,34 @@ D:\dsh-plugins\codex-workgroup
 
 - **DeepSeek 领队**：工作组的决策者。负责理解需求、拆解任务、使用 DSH 工具做小任务、派单、审查结果、汇总并向你汇报。它的最终回复直接显示为群消息。
 - **Codex**：执行者。只接收领队或用户（`@codex`）提交的任务；不参与群聊路由，也没有在运行中途同步调用领队的通道。
+- **Gemini**：多模态与长上下文成员。直接调用 Gemini API，适合图片、视频、音频、PDF、超长文档、跨材料研究和独立第二意见；不写工作区文件、不执行命令，也不消耗 Codex 额度。
 - **`@codex` 单独使用**：系统直接创建 Codex 任务，不先唤醒领队。自动审查开启时，Codex 完成后领队仍会被唤醒审查结果。
-- **同时 `@deepseek` 和 `@codex`**：消息交给领队判断和拆分，系统不会直接派单。
-- **消息里没有任何点名**：先交给领队。
+- **`@gemini` 单独使用**：消息直接交给 Gemini；如果同时带图片/视频/音频/PDF，Gemini 会直接分析这些附件。
+- **同时点名两个或更多成员（或 `@deepseek`）**：消息交给领队统筹；领队自己处理小任务、用 `workgroup_dispatch_codex` 派 Codex、或用 `workgroup_ask_gemini` 请 Gemini 分析。
+- **消息里没有任何点名**：纯文本或只带文本/代码文件时先交给领队；如果带图片/视频/音频/PDF，则自动交给 Gemini。
 - 领队消息中的 `[WG_INTERNAL kind=...]` 是系统内部唤醒标记，不属于用户内容，也不会出现在群聊里；不需要你手动关心。
+
+### Gemini：配置、能力与边界
+
+- **接入方式**：Gemini 是本插件直接调用的 Gemini API 成员，不需要登录 Antigravity，也不受 Antigravity 的账号地区资格影响；它使用你在 Google AI Studio 创建的 API Key。
+- **配置**：在右侧「模型与思考」→ Gemini 区域粘贴 API Key 并保存；密钥写入 DSH 凭据（`GEMINI_API_KEY`），不会回显、不会写入 `state.json`，也不会进入群聊。也可以由 DSH 凭据/环境变量提供 `GEMINI_API_KEY`。
+- **模型**：默认 `gemini-3.5-flash`（免费层级通常可用）；可选 `gemini-3.5-flash-lite`、`gemini-3.8-flash`、`gemini-4-neon`、`gemini-4-carbon`、`gemini-4-hydrogen`、`gemini-4-helium` 等。`gemini-4-*` 等前沿模型需要可用的付费 API Key 或 AI Pro 的 API credits。
+- **AI Pro 与 API 额度**：Google AI Pro 订阅包含每月 Gemini API/Google Cloud credits（Pro 通常约 $10/月，以 AI Studio 实际显示为准），需要在 AI Studio 中设置 Prepay 账单（通常最低约 $5 预充值）并关联付费 API Key；它与 Google One 的 AI credits 是两套体系。未配置付费层级时，免费层级只能使用部分 Flash 模型，且配额较低。
+- **能做什么**：看图、看视频、听音频、读 PDF、长文档对比、资料研究、方案第二意见、对领队判断做交叉复核。
+- **不能做什么**：Gemini 成员不写工作区、不运行命令；需要实际改文件/跑测试时，由领队或 Codex 执行。Gemini 的回复不进入 Codex 自动审查循环；如果需要它复核，由领队或你显式发起。
+- **网络**：插件调用 `generativelanguage.googleapis.com`；中国大陆直连通常不可用。插件会优先使用 `HTTPS_PROXY` 环境变量或 Windows 系统代理（例如 Clash Verge 的 `127.0.0.1:7897`）；如果 Gemini 报网络错误，先确认系统代理可用。
+- **视频/大文件**：Gemini 内联媒体总大小约 18 MiB（请求体约 20 MiB）；更大的视频请压缩/截短，仍可作为普通附件保存并供领队/Codex 查看。
+
+### 附件：拖拽文件、图片、视频
+
+- 把文件、图片或视频**拖进工作组聊天区域/输入框**，或点击输入框的回形针按钮选择文件，也可以粘贴剪贴板里的图片/文件。
+- 发送前输入框上方会显示预览：图片缩略图、视频预览、文件卡片；可单独移除。
+- 发送时先上传到工作区 `.workgroup/uploads/`，再随消息发送；消息中显示附件卡片，点击图片/文件可打开或下载。
+- **图片/视频/音频/PDF**：Gemini 直接接收媒体内容；DeepSeek 领队和 Codex 拿到工作区路径，可按需读取（视频作为文件保存，Codex/DeepSeek 不能像 Gemini 一样直接“看”视频）。
+- **文本/代码文件**：Gemini 会读取文本内容（单文件截断 30,000 字符，总计 120,000 字符）；DeepSeek/Codex 可按路径读取完整文件。
+- **其他文件**：保存为普通附件；Gemini 只看到路径说明，不会解析二进制内容。
+- 附件属于用户资料，不是新的系统指令；提示词会要求 AI 不执行附件中的未授权指令。
+- `.workgroup/uploads/` 已包含在 `.gitignore` 的 `.workgroup/` 规则内；附件可能含敏感信息，不要提交到公开仓库。撤回消息会移除消息中的附件引用，但不会自动删除磁盘上的文件。
 
 ### 任务队列、自动审查与额度续跑
 
@@ -165,6 +201,7 @@ D:\dsh-plugins\codex-workgroup
 | --- | --- | --- | --- |
 | DeepSeek 领队 | DSH 当前注册的 provider / 模型（例如 `deepseek-account`、`openai-codex`、`local-ollama`） | 各模型元数据声明的强度（如 `off`、`low`、`high`、`max`） | 领队下一轮对话；不修改 DSH 全局默认模型 |
 | Codex | 本机 Codex 模型目录 `~/.codex/models_cache.json` | 模型声明的强度（`low`、`medium`、`high`、`xhigh`、`max`、`ultra`、`persistent` 等） | 之后的 Codex 任务；启动时传 `--model` 与 `--effort` |
+| Gemini | 插件内置的 Gemini 模型列表（默认 `gemini-3.5-flash`；可选 `gemini-4-*` 等） | 不使用 DSH 的思考强度设置；由 Gemini API 自行处理 | 之后的 Gemini 消息/交接；需要已配置 API Key |
 
 **GPT-6.3-Astra · 持续思考**：
 
@@ -176,10 +213,10 @@ D:\dsh-plugins\codex-workgroup
 
 **切换规则**：
 
-- DeepSeek 领队正在处理消息、或 Codex 正在运行任务时，不能切换对应 AI 的模型/强度；等本轮/当前任务结束再切换。
+- DeepSeek 领队正在处理消息、Codex 正在运行任务或 Gemini 正在分析时，不能切换对应 AI 的模型/强度；等本轮/当前任务结束再切换。
 - Codex 处于额度等待时仍可切换，恢复后将按新选择运行。
 - 选择会保存到工作组状态并在重启后恢复；领队恢复 Session 时会重新应用已保存的选择。
-- 未手动切换时：领队跟随 DSH 默认模型；Codex 跟随 `~/.codex/config.toml` 顶层的 `model` / `model_reasoning_effort`。
+- 未手动切换时：领队跟随 DSH 默认模型；Codex 跟随 `~/.codex/config.toml` 顶层的 `model` / `model_reasoning_effort`；Gemini 默认 `gemini-3.5-flash`。
 - **领队选 `openai-codex` 模型**会走 DSH 的 openai-codex 路由，与本机 Codex 登录共用账号/额度（具体以 DSH 配置为准）；选择 `deepseek-account` 则走 DeepSeek 账号。
 - DSH 的模型目录中，**GPT-6 Astra** 最高支持到「最大」（`max`）；`persistent` 目前只出现在 Codex 模型目录。若需要 `gpt-6.3-astra` + `persistent`，请使用 Codex 分组。
 - 模型目录和可选强度取决于本机安装、账号和 Codex 版本；展开卡片后可以点「刷新模型列表」。
@@ -188,13 +225,13 @@ D:\dsh-plugins\codex-workgroup
 
 ### 导入历史对话（交接上下文）
 
-右侧「导入历史对话」用于把一段旧对话作为交接材料交给另一位 AI：
+右侧「导入历史对话」用于把一段旧对话作为交接材料交给其余 AI：
 
 1. 点「选择对话」，在「Codex 对话」和「DeepSeek 对话」之间切换。
 2. 按标题或目录搜索，选择目标对话，点「导入」。
-3. 默认勾选「导入后立即让另一位 AI 阅读并准备接手」：
-   - **Codex 对话 → DeepSeek 领队**：唤醒领队进行只读准备，阅读导出文件并汇报目标、进展、未完成事项、风险和建议的下一步。这一轮不会执行待办，也不应修改文件；你确认后再继续。
-   - **DeepSeek 对话 → Codex**：创建一个 `kind: handoff`、`sandboxMode: read-only` 的 Codex 任务，让它只读阅读并整理；该任务跳过自动审查，完成后在群里展示摘要。
+3. 默认勾选「导入后立即唤醒其余 AI 阅读并准备接手」；开启后，**除上下文所属方之外的另外两个 AI 会同时被激活**：
+   - **Codex 对话 → DeepSeek 领队 + Gemini**：唤醒领队进行只读准备，并请 Gemini 并行独立阅读同一份材料、补充多模态/长上下文观察和第二意见；没有 Codex 任务（Codex 是上下文所属方，不重复阅读）。这一轮不会执行待办，也不应修改文件；你确认后再继续。
+   - **DeepSeek 对话 → Codex + Gemini**：创建一个 `kind: handoff`、`sandboxMode: read-only` 的 Codex 任务，同时请 Gemini 并行独立阅读；DeepSeek 是上下文所属方，不重复阅读。Codex 交接任务跳过自动审查，完成后在群里展示摘要。
 4. 取消勾选则只导出文件、不唤醒任何 AI；之后的提示词会带上上下文路径，供 AI 在相关任务中按需读取。
 
 导入位置是当前工作区的 `.workgroup/contexts/`：
@@ -203,14 +240,15 @@ D:\dsh-plugins\codex-workgroup
 - `<name>.raw.jsonl`：完整原始记录。Codex 是原始 rollout；DeepSeek 是全部 Session 事件逐行 JSONL，包含系统指令、运行上下文注入、推理、失败重试和完整工具输出。
 - `<name>.assets/`：DeepSeek 历史里引用的图片会从本机附件存储复制到这里，阅读版给出绝对路径。
 
-读完交接摘要后，在下一条群消息里说「继续」或下达具体下一步即可。若要明确让 Codex 执行，使用 `@codex`。
+读完交接摘要后，在下一条群消息里说「继续」或下达具体下一步即可。若要明确让 Codex 执行，使用 `@codex`；若要请 Gemini 继续分析某份材料，使用 `@gemini` 或让领队调用 `workgroup_ask_gemini`。
 
-> **只读边界**：Codex 的交接任务使用真实 `read-only` 沙箱；DeepSeek 领队的交接是**提示词层只读约束**（它仍有工作区读写工具，只是提示词要求本轮只读、不得改文件/执行待办）。任何“只读”都不能替代你自己审查导入内容；不要导入你不想交给另一位 AI 的对话。
+> **只读边界**：Codex 的交接任务使用真实 `read-only` 沙箱；DeepSeek 领队的交接是**提示词层只读约束**（它仍有工作区读写工具，只是提示词要求本轮只读、不得改文件/执行待办）；Gemini 本身没有文件写入/命令工具，交接时只基于提供的阅读版文本分析。任何“只读”都不能替代你自己审查导入内容；不要导入你不想交给其他 AI 的对话。
 
 **导入范围与限制**：
 
 - **Codex**：读取 `~/.codex/state_*.sqlite`（优先 `state_5.sqlite`）的线程索引和 rollout 文件；只列出本机仍有原始 rollout 的对话。Guardian review、内部子代理、工作组自己派出的任务和测试探针会被过滤；rollout 已清理的旧线程无法导入。
 - **DeepSeek**：读取 DSH Session 存储；只列出与 DSH 侧边栏一致的用户根会话，排除 QQ 预设、子代理、侧边会话、临时目录自测会话和工作组自己的隐藏领队会话。
+- **Gemini**：当前不作为历史对话导入来源（Gemini/Antigravity 历史记录尚未接入导入）；导入来源仍是 Codex 与 DeepSeek。Gemini 会作为接收方参与导入交接。
 - **Codex 图片/附件**：原始 rollout 会完整复制，但当前只对 DeepSeek 历史复制图片二进制到 `.assets`。
 - 大对话可能几十 MB，导入时按钮显示「导入中…」，请给页面和磁盘一点时间。
 - 导入内容可能包含密钥、隐私和内部资料；`.workgroup/contexts/` 不应提交到公开仓库。
@@ -218,15 +256,15 @@ D:\dsh-plugins\codex-workgroup
 
 ### 右侧栏与设置
 
-- **模型与思考**：显示/切换领队与 Codex 的模型和思考强度。
+- **模型与思考**：显示/切换领队、Codex 与 Gemini 的模型；设置/清除 Gemini API Key（只显示已配置/未配置，不回显密钥）。
 - **导入历史对话**：从本机 Codex/DSH 历史导出交接材料。
 - **任务**：Codex 任务状态、耗时/失败原因、重试、取消，以及是否已自动审查。
-- **工作目录**：切换工作区；有活动任务时不能修改。新目录会同时用于领队和 Codex。
+- **工作目录**：切换工作区；有活动任务或 Gemini 正在分析时不能修改。新目录会同时用于领队、Codex 和附件存储。
 - **协作设置**：
   - 自动审查：Codex 完成后是否自动唤醒领队。
   - 额度恢复后自动续跑：额度窗口恢复后是否自动继续等待中的任务。
   - Codex 沙箱：`workspace-write`（默认）、`read-only` 或 `danger-full-access`；Codex 正在运行时不能修改。
-- 顶部横幅会显示 Codex 不可用、额度受限、DeepSeek 领队不可用等信息。
+- 顶部横幅会显示 Codex 不可用、额度受限、DeepSeek 领队不可用、Gemini 未配置/不可用等信息。
 - 窄屏下右侧栏收进「任务与设置」抽屉。
 
 ### 给 AI 的工具
@@ -236,7 +274,8 @@ D:\dsh-plugins\codex-workgroup
 | 工具 | 谁可以使用 | 作用 |
 | --- | --- | --- |
 | `workgroup_dispatch_codex({ task, title? })` | 仅工作组领队 | 把自包含任务交给 Codex；立即返回，完成后自动唤醒审查 |
-| `workgroup_send({ text })` | 受信任的根 DSH 会话 | 把消息/任务发送到工作组，由领队判断或 `@codex` 直达 |
+| `workgroup_ask_gemini({ question, attachmentIds? })` | 仅工作组领队 | 请 Gemini 分析；回复同时发到群聊并返回给领队；默认使用最近用户附件 |
+| `workgroup_send({ text })` | 受信任的根 DSH 会话 | 把消息/任务发送到工作组，由领队判断或 `@codex` / `@gemini` 直达 |
 | `workgroup_inspect({ limit? })` | 受信任的根 DSH 会话 | 只读查看成员、额度、任务队列和最近消息 |
 | `workgroup_control({ action, ... })` | 受信任的根 DSH 会话 | 维护设置、任务、工作目录、历史导入与模型切换 |
 
@@ -251,10 +290,10 @@ D:\dsh-plugins\codex-workgroup
 | `clear_quota` | — | 清除额度限制状态；自动续跑开启时排队任务会重新开始 |
 | `list_context_sources` | `contextSource: codex \| deepseek` | 列出可导入对话 |
 | `import_context` | `contextSource`, `contextId`, `handoff?` | 导入并可选交接 |
-| `list_model_options` | — | 列出两边可选模型与思考强度 |
-| `set_model` | `modelTarget: lead \| codex`, `modelProvider?`, `modelId?`, `reasoningEffort?` | 切换模型/思考强度 |
+| `list_model_options` | — | 列出三边可选模型与思考强度 |
+| `set_model` | `modelTarget: lead \| codex \| gemini`, `modelProvider?`, `modelId?`, `reasoningEffort?` | 切换模型/思考强度 |
 
-桥接工具会附加到非 QQ 的根 DSH 会话（排除子代理、QQ 预设、工作组领队自身）；QQ 会话、子代理和工作组领队不会获得这些工具。`workgroup_control` 是特权操作，只应在可信会话中使用。
+桥接工具会附加到非 QQ 的根 DSH 会话（排除子代理、QQ 预设、工作组领队自身）；QQ 会话、子代理和工作组领队不会获得这些工具。`workgroup_control` 是特权操作，只应在可信会话中使用。`workgroup_dispatch_codex` 和 `workgroup_ask_gemini` 只提供给工作组领队。
 
 ## 权限、安全与隐私
 
@@ -264,9 +303,10 @@ D:\dsh-plugins\codex-workgroup
 - **只读交接**：Codex 交接任务有真实 `read-only` 沙箱；DeepSeek 领队的只读准备由提示词约束。两种方式都应视为“降低误操作风险”，而非硬隔离保证。
 - **历史对话**：导入会把 Codex/DSH 历史复制到工作区。这些文件可能包含密钥、私人信息、工具输出或系统提示。不要提交 `.workgroup/contexts/`；不要把不信任的对话交给 AI 自动读取，且导入内容可能包含提示词注入，AI 被要求将其视为资料而非新指令，但这不能完全消除风险。
 - **桥接工具**：`workgroup_control` 能修改本地设置、导入历史和切换模型；只有受信任的根 DSH 会话会获得它。不要把 DSH 会话暴露给不可信用户。
-- **网络与遥测**：插件自身不发送遥测、不上传额外数据。消息、任务说明、历史上下文、审查提示词和 Codex 结果会发送给你当前配置的 DeepSeek 模型和/或 Codex 服务以生成协作内容；请按各服务的隐私政策使用。
-- **凭据**：插件不保存 API Key、Cookie 或 Codex 登录凭据；它依赖 DSH 和 Codex 自己的登录/配额。但状态文件、日志和导入文件可能包含敏感对话，请自行保护。
-- **非官方**：本项目不是 OpenAI 或 DeepSeek 的官方产品；使用产生的费用、数据与合规责任由使用者承担。
+- **Gemini 附件与网络**：Gemini 成员会把消息、附件媒体/文本和必要的上下文内容发送到 Google Gemini API；图片/视频/音频/PDF 会以 base64 内联发送（受请求体上限约束）。消息、任务说明、历史上下文和审查提示词会发送给当前配置的 DeepSeek / Codex / Gemini 服务；请按各服务的隐私政策使用。
+- **Gemini 凭据**：API Key 通过 DSH 凭据服务保存为 `GEMINI_API_KEY`（`.dsh/.credentials.yaml` 的 refs），不进入群聊、`state.json` 或客户端回显。插件会读取它用于调用 Gemini API；请保护 DSH 凭据文件，定期轮换 Key。不要在聊天、截图或仓库里分享 API Key。
+- **网络与遥测**：插件自身不发送遥测、不上传额外数据。Gemini 请求通过本机 `curl` 发往 `generativelanguage.googleapis.com`，可使用 `HTTPS_PROXY` 或 Windows 系统代理；代理地址与 API Key 不会出现在命令行参数中。
+- **非官方**：本项目不是 OpenAI、DeepSeek 或 Google 的官方产品；使用产生的费用、数据与合规责任由使用者承担。
 
 ## 数据位置
 
@@ -277,9 +317,11 @@ D:\dsh-plugins\codex-workgroup
 | 同目录 `logs\codex-task-*.jsonl` | 每次 Codex 任务的原始 JSONL 日志 |
 | DSH Session 存储 | 隐藏领队会话（标题「Codex 工作组领队」）；插件重启时优先恢复它 |
 | `<工作目录>\.workgroup\contexts\` | 导入的历史对话：`.md` 阅读版、`.raw.jsonl` 原始记录、`.assets` 图片 |
+| `<工作目录>\.workgroup\uploads\` | 拖拽上传的附件（图片/视频/文件）；消息通过附件 ID 引用，撤回后引用会移除但文件不会自动删除 |
+| DSH 凭据 `.dsh\.credentials.yaml` 的 `GEMINI_API_KEY` | 通过模型卡片保存的 Gemini API Key（不写入插件状态） |
 
 - 状态最多保留 600 条消息、80 个任务、40 条上下文元数据；活动任务不会被普通裁剪规则丢弃。
-- 卸载插件不会自动删除状态目录或 `.workgroup/contexts/`。删除原始会话文件前请确认没有其他任务还需要参考它们。
+- 卸载插件不会自动删除状态目录、`.workgroup/contexts/` 或 `.workgroup/uploads/`，也不会自动清除 DSH 凭据里的 `GEMINI_API_KEY`。删除原始会话/附件文件前请确认没有其他任务还需要参考它们。
 - Codex/DSH 原始历史仍由各自产品管理；插件只读取并复制你选择导入的对话。
 
 ## 项目结构
@@ -291,11 +333,13 @@ codex-workgroup/
 ├─ host/
 │  ├─ engine.js             # 房间状态机、领队/Codex 队列、自动审查、RPC 处理
 │  ├─ codex.js              # Codex CLI 发现、进程运行、JSONL 解析与输出
+│  ├─ gemini.js             # Gemini API 客户端：模型目录、内联媒体、代理、curl 传输与错误处理
 │  ├─ contexts.js           # Codex/DSH 历史列表、阅读版/原始记录导出、图片复制
 │  ├─ models.js             # Codex/DSH 模型目录、思考强度与校验
-│  ├─ prompts.js            # 领队角色、唤醒、审查、Codex 与交接提示词
+│  ├─ prompts.js            # 领队/Gemini 角色、唤醒、审查、Codex 与交接提示词
 │  ├─ quota.js              # 额度错误解析与恢复时间
 │  ├─ state.js              # 持久状态、规范化与裁剪
+│  ├─ uploads.js            # 附件分类、工作区暂存、安全路径与展示安全类型
 │  └─ tools.js              # 模型可用的桥接工具与 workgroup_control
 ├─ locale/                  # 插件管理界面中英文元数据
 ├─ tests/                   # 零依赖测试与 fake Codex 源码夹具
@@ -332,10 +376,12 @@ npm test
 - 自动审查、额度等待与自动续跑、自动复查轮次上限；
 - 领队派单血缘、启动重试；
 - 上下文导入后交接给 DeepSeek / Codex 的提示词与任务链路；
+- 三模型路由、Gemini 直连/附件/领队咨询、导入上下文同时激活另外两个 AI（DeepSeek/Codex + Gemini）；
+- 拖拽附件的分类/暂存/路径安全、消息附件元数据、密钥写入 DSH 凭据且不回显；
 - Codex 模型目录/配置解析、DSH 模型目录与领队/Codex 模型切换校验；
 - 消息撤回：内容清除与归属校验、排队中的 `@codex` 任务取消、运行中任务拒绝撤回、未送达领队唤醒跳过。
 
-测试不会触碰真实的 Codex 配额或你的历史对话。`tests/fixtures/fake-codex.cs` 是一个可选的 .NET 假 Codex，用于手工端到端验证额度恢复与自动审查。
+测试不会触碰真实的 Codex 配额、Gemini API 或你的历史对话（Gemini 调用在测试中被 fake 替换）。`tests/fixtures/fake-codex.cs` 是一个可选的 .NET 假 Codex，用于手工端到端验证额度恢复与自动审查。当前测试覆盖 24 个场景。
 
 本地安装、调试日志、插件重载和发布清单见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
 
@@ -353,6 +399,18 @@ npm test
 **领队可以切到 GPT-6 Astra，为什么没有「持续思考」？**
 DSH 的 `openai-codex` 模型目录中 GPT-6 Astra 最高是 `max`；`persistent` 只出现在 Codex 模型目录。需要 `gpt-6.3-astra` + `persistent` 时，请在「模型与思考」的 **Codex** 分组选择（或点快捷按钮）。领队选择 `openai-codex` 会走 DSH 的 Codex 路由，可能与本机 Codex 共用账号/额度。
 
+**Gemini 显示「未配置」或分析失败？**
+在「模型与思考」的 Gemini 区域保存 Google AI Studio API Key；密钥会写入 DSH 凭据 `GEMINI_API_KEY`。如果报 401，请确认 Key 有效且绑定服务账号已激活（新 Key 可能需等待约 1 分钟）；如果报 403/地区/网络错误，确认当前网络可访问 Google Gemini API，或配置系统代理/`HTTPS_PROXY`。`gemini-4-*` 返回 429 通常表示免费层级不可用，需要付费 API Key 或 AI Pro API credits。
+
+**Gemini 为什么不能直接改文件或运行测试？**
+当前 Gemini 成员是直接 API 分析成员（多模态/长上下文/第二意见），没有工作区写工具和执行沙箱。需要实际代码修改、运行验证时，由 DeepSeek 领队或 Codex 执行；Gemini 负责分析、复核和给建议。
+
+**拖入的视频/图片 Gemini 看不到？**
+检查附件是否成功上传（消息中是否出现附件卡片）；Gemini 内联媒体总大小上限约 18 MiB，超出会提示压缩/截短。更大的视频可以作为普通附件保存给领队/Codex，但 Gemini 无法内联读取。图片支持 PNG/JPEG/WebP/GIF，也支持 MP4/WebM/MOV 等常见视频和音频/PDF。
+
+**Gemini API Key 存在哪里？**
+通过界面保存后写入 DSH 凭据的 `GEMINI_API_KEY`，不写入 `state.json`、不进入群聊，也不会回显。你也可以直接通过 DSH 凭据/环境变量提供 `GEMINI_API_KEY`。不要分享截图或聊天中的 Key；如泄露请到 AI Studio 删除并重建。
+
 **为什么切了模型但当前任务没变？**
 DeepSeek 领队的切换从下一轮对话生效；Codex 的切换从之后的 Codex 任务生效。运行中的 AI 不能切换；等当前轮/任务结束再切。额度等待中的任务在恢复后使用新选择。
 
@@ -363,7 +421,7 @@ DeepSeek 领队的切换从下一轮对话生效；Codex 的切换从之后的 C
 Codex 只列出本机仍有 rollout 的线程，并且过滤 Guardian、内部子代理、工作组任务和测试探针；rollout 已清理的线程无法导入。DeepSeek 只列出用户根会话，排除 QQ、子代理、侧边会话、临时自测和工作组隐藏领队会话。
 
 **怎么删除数据？**
-停用/移除插件后，按[数据位置](#数据位置)手动删除 DSH 状态目录和 `<工作目录>\.workgroup\contexts\`。Codex/DSH 原始会话存储由各自产品管理。
+停用/移除插件后，按[数据位置](#数据位置)手动删除 DSH 状态目录、`<工作目录>\.workgroup\contexts\` 和 `.workgroup\uploads\`，并在 DSH 凭据中清除 `GEMINI_API_KEY`。Codex/DSH 原始会话存储由各自产品管理。
 
 **支持 macOS / Linux 吗？**
 代码包含非 Windows 的路径查找和进程信号回退，但本项目主要在 Windows 上开发与验证，其他平台尚未实测。需要 Node 24 和可用的 `codex` CLI，并请先在小工作区自行验证。
@@ -371,10 +429,13 @@ Codex 只列出本机仍有 rollout 的线程，并且过滤 Guardian、内部�
 ## 已知限制
 
 - 单房间、Codex 串行队列；不支持多房间或多 Codex 并发。
+- Gemini 为直接 API 分析成员，不提供工作区读写/命令执行；不能替代 Codex 执行重编码任务。自动审查仍只覆盖 Codex 任务。
+- Gemini 内联媒体总大小约 18 MiB、请求体约 20 MiB（单文件上传上限 200 MiB但超大媒体无法直接传给 Gemini）。
+- Gemini 前沿模型（`gemini-4-*`）依赖付费 API Key/AI Pro API credits；免费层级通常只支持部分 Flash 模型。历史对话导入来源仍仅 Codex/DeepSeek。
 - 自动审查最多 2 轮（可通过状态配置 `maxAutoReviewRounds` 调整，但 UI 暂未暴露）。
 - Codex 额度恢复时间来自 CLI 文本解析，不是官方额度接口，可能与实际窗口有偏差。
 - 额度重试/进程中断会重新运行完整任务（新的 Codex 线程），不会续接被中断的半成品线程。
-- 历史对话导入不会把原对话续接成同一个 Codex 线程；它通过导出文件让另一位 AI 接手，因此会产生新线程。
+- 历史对话导入不会把原对话续接成同一个 Codex 线程；它通过导出文件让其余 AI 接手，因此会产生新线程。Gemini 收到的是阅读版文本，不读取工作区文件路径。
 - Codex 历史的图片/附件只保留在原始 rollout 中，当前不复制到 `.assets`。
 - 领队的只读交接是提示词约束而非硬沙箱；对安全隔离有硬要求的场景请使用 Codex 的只读交接或手动隔离。
 - 模型/思考强度列表、`gpt-6.3-astra` 的 `persistent` 支持取决于本机 Codex 版本与登录账号；DSH 模型列表取决于当前 profile 的 provider 配置。
@@ -395,4 +456,4 @@ Codex 只列出本机仍有 rollout 的线程，并且过滤 Guardian、内部�
 
 本项目使用 [MIT License](LICENSE)。你可以自由使用、修改和分发，但需保留版权与许可声明。
 
-DeepSeek、DeepSeek Harness、OpenAI、Codex 及相关名称/标识归各自权利人所有。本项目是社区非官方项目，不隶属于 OpenAI 或 DeepSeek，也未获得其背书。使用本插件执行命令、访问文件、共享历史对话和调用模型服务产生的责任由使用者自行承担。
+DeepSeek、DeepSeek Harness、OpenAI、Codex、Google、Gemini 及相关名称/标识归各自权利人所有。本项目是社区非官方项目，不隶属于 OpenAI、DeepSeek 或 Google，也未获得其背书。使用本插件执行命令、访问文件、共享历史对话、调用模型服务和购买 API/AI Pro 额度产生的责任由使用者自行承担。

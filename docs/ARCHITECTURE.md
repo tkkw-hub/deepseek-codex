@@ -8,7 +8,7 @@
 2. **可信的闭环**：Codex 的结果必须经过领队基于文件和测试的审查，而不是直接把“完成”贴给用户。
 3. **不丢任务**：串行队列、持久状态、额度等待与自动续跑、重启后的任务重新排队。
 4. **上下文可交接**：老对话不得直接变成新的执行命令；默认先只读阅读、整理和确认。
-5. **模型可控**：两个 AI 的模型和思考强度都可以从界面切换，但切换必须可验证、可恢复，且不覆盖用户的全局配置。
+5. **模型可控**：三个 AI 的模型和思考强度（适用时）都可以从界面切换，但切换必须可验证、可恢复，且不覆盖用户的全局配置。
 
 非目标：
 
@@ -30,9 +30,11 @@ flowchart LR
         ENG["WorkgroupEngine"]
         PROMPTS["prompts.js"]
         CODEX["codex.js"]
+        GEMINI["gemini.js"]
         CONTEXTS["contexts.js"]
         MODELS["models.js"]
         STATE["state.js"]
+        UPLOADS["uploads.js"]
         TOOLS["tools.js"]
     end
 
@@ -40,12 +42,15 @@ flowchart LR
     IDX --> ENG
     ENG --> PROMPTS
     ENG --> CODEX
+    ENG --> GEMINI
     ENG --> CONTEXTS
     ENG --> MODELS
     ENG --> STATE
+    ENG --> UPLOADS
     ENG --> TOOLS
     TOOLS --> AGENTS["普通 DSH 会话 / 领队 / 其他 Agent"]
     CODEX --> CLI["codex exec --json"]
+    GEMINI --> GAPI["generativelanguage.googleapis.com"]
     CLI --> WORKSPACE["用户工作区"]
     AGENTS --> WORKSPACE
 ```
@@ -59,16 +64,18 @@ flowchart LR
 
 | 文件 | 职责 |
 | --- | --- |
-| `index.js` | 插件入口；注册 11 个 RPC 路由；向符合条件的 Agent 附加桥接工具；监听 `agent/created`、`agent/disposed` 并周期扫描；启动/释放 engine |
+| `index.js` | 插件入口；注册 13 个 RPC 路由和 2 个上传/资源 HTTP 路由（`/api/workgroup/upload`、`/api/workgroup/asset`）；向符合条件的 Agent 附加桥接工具；监听 `agent/created`、`agent/disposed` 并周期扫描；启动/释放 engine |
 | `client.js` | React（通过 DSH 的 `react` 运行时）界面：侧栏布局、消息 markdown、过程展开、任务操作、模型卡片、导入卡片、设置、中英文词条和样式 |
 | `host/engine.js` | 核心状态机：房间消息、领队会话、Codex 队列、自动审查、额度、模型切换、上下文导入、RPC 分发、状态读写 |
 | `host/codex.js` | 定位 Codex CLI；`codex exec --json` 参数和进程管理；解析 JSONL 进度、最终文本、错误和额度；超时/中止/进程树清理 |
+| `host/gemini.js` | 直接 Gemini API 客户端：模型清单、curl 传输（Key/代理只在临时 config 文件）、内联图片/视频/音频/PDF、文本附件、18MiB 媒体/20MiB 请求体限制、错误映射与超时/中止 |
+| `host/uploads.js` | 附件分类（image/video/audio/pdf/text/file）、安全文件名、工作区 `.workgroup/uploads/` 流式暂存、路径校验、展示安全 Content-Type |
 | `host/contexts.js` | 列出 Codex 线程和 DSH 会话；过滤不可见记录；导出阅读版和原始记录；解析 Codex rollout 与 DSH 事件；复制 DeepSeek 图片 |
 | `host/models.js` | 读取 Codex 配置/模型目录与 DSH provider 模型；解析、校验模型与思考强度；只读交接的强度降级 |
-| `host/prompts.js` | 领队角色提示词；用户唤醒、审查、Codex 任务、只读交接与上下文简报 |
+| `host/prompts.js` | 领队与 Gemini 角色提示词；用户唤醒、审查、Codex 任务、Gemini 直接/领队咨询/上下文交接、只读交接与上下文简报 |
 | `host/quota.js` | 从错误文本中提取额度限制与恢复时间；计算等待/回退时间 |
 | `host/state.js` | 状态默认值、规范化、裁剪和原子写盘 |
-| `host/tools.js` | 给模型调用的桥接工具：`workgroup_send`、`workgroup_inspect`、`workgroup_control`，以及只给领队的 `workgroup_dispatch_codex` |
+| `host/tools.js` | 给模型调用的桥接工具：`workgroup_send`、`workgroup_inspect`、`workgroup_control`，以及只给领队的 `workgroup_dispatch_codex`、`workgroup_ask_gemini` |
 | `tests/run-tests.mjs` | 零依赖测试，覆盖纯函数和 engine 的队列/审查/模型/导入链路 |
 
 ## 运行时生命周期
@@ -76,14 +83,14 @@ flowchart LR
 1. DSH 加载 bundle 的 `cordis.patch.yml`，激活 `@local/codex-workgroup`。
 2. `index.js` 的 `apply`：
    - 创建 `WorkgroupEngine`，读取 `state.json`（不存在时按默认状态创建）；
-   - 注册 `/api/workgroup/*` RPC；
+   - 注册 `/api/workgroup/*` RPC、流式上传路由和附件预览/下载路由；
    - 为当前已存在的根会话挂载桥接工具，并监听后续 `agent/created`；
    - 在 `ctx.effect` 中启动 engine 和每 5 秒一次的在线 Agent 扫描。
 3. `WorkgroupEngine.start()`：
    - 订阅 session/agent 事件；
    - 每 10 秒执行一次 `tick()`；
    - 把上次进程中断遗留的 `running` 任务重新置为 `queued`；
-   - 解析 Codex 可执行文件、启动领队 worker（失败时按退避重试）、启动队列泵。
+   - 解析 Codex 可执行文件、启动领队 worker（失败时按退避重试）、刷新 Gemini 凭据可用性、启动队列泵。
 4. 领队 worker 就绪后：
    - 只允许领队工具白名单 + `workgroup_dispatch_codex`；
    - 若用户保存了领队模型选择，则校验并应用到领队 Session；
@@ -126,9 +133,26 @@ sequenceDiagram
 ### 路由规则
 
 - 只出现 `@codex`：直接创建 `source: user` 的 Codex 任务，不先唤醒领队；完成后（若自动审查开启）再唤醒领队审查。
-- 只出现 `@deepseek` / `@lead` 或没有点名：唤醒领队，提示中包含原消息、工作目录、额度状态、任务摘要和已导入上下文路径。
-- 同时点名两者：交给领队判断，提示明确说明“系统没有直接派给 Codex”，由领队决定自己做、拆分或派单。
+- 只出现 `@gemini`：直接交给 Gemini；清掉 `@gemini` 后作为问题文本；附件一并交给 Gemini；不唤醒领队。
+- 没有点名且带图片/视频/音频/PDF 附件（且 Gemini 已配置）：直接交给 Gemini；否则交给领队。
+- 只出现 `@deepseek` / `@lead`，或同时点名多个成员（含 `@deepseek`）：唤醒领队，提示中包含原消息、工作目录、额度状态、任务摘要、已导入上下文和附件路径/ID；由领队自己处理、派 Codex 或调用 `workgroup_ask_gemini`。
 - 消息中的 `[WG_INTERNAL kind=...]` 是由系统附加在领队消息末尾的内部标记，解析时取最后一个，用户输入无法覆盖。
+
+### 三模型分工与 Gemini 成员
+
+| 成员 | 运行方式 | 职责 | 触发 |
+| --- | --- | --- | --- |
+| DeepSeek 领队 | 隐藏 DSH Agent Session（`openWorker`） | 统筹、拆解、小任务、直接工具操作、自动审查、上下文接手/汇总 | 默认消息、`@deepseek`、多成员点名、Codex 完成后的回顾 |
+| Codex | `codex exec --json` 串行队列 | 重编码、多文件改动、真实运行验证、只读交接任务 | `@codex`、`workgroup_dispatch_codex`、DeepSeek 来源上下文交接 |
+| Gemini | 直接 Gemini API 调用（`ctx.geminiQueue` 串行、不与 Codex 共享队列） | 多模态（图/视频/音频/PDF）、长上下文、资料研究、第二意见/交叉复核 | `@gemini`、带媒体附件且无点名的消息、`workgroup_ask_gemini`、Codex 来源上下文交接 |
+
+- **不是 DSH Agent**：Gemini 没有工作区写工具或命令执行能力，不会出现在 DSH Session 列表；其 `author: "gemini"` 消息由 `addMessage` 直接写入房间。
+- **队列与状态**：`geminiQueue`/`geminiPending`/`geminiActive`/`geminiError`/`geminiConfigured`；`geminiRequest` 是测试替换缝。`members.gemini` 暴露 `status: idle|working|error|unconfigured`、`model`、`configured`、`queued`、`error`。
+- **API Key**：`resolveGeminiKey()` 依次读 `config.geminiApiKey`（测试用）、DSH 凭据 `GEMINI_API_KEY`、进程环境 `GEMINI_API_KEY`；`setGeminiKey` RPC 通过 `ctx.credentials.set` 写入，`clearGeminiKey` 清除；`publicState()`/消息/客户端均不返回 Key。真实调用由 `gemini.js` 通过本机 `curl` 发往 Gemini，Key 与代理只写 private 临时 config 文件并清理，不出现在 argv/日志。
+- **模型**：`GEMINI_MODELS`（默认 `gemini-3.5-flash`，另含 lite/3.8/4-*）；`setModel({target:"gemini"})` 校验并写入 `settings.geminiModel`；Gemini 分析中拒绝切换。`gemini-4-*` 等模型依赖付费 API Key/AI Pro API credits，免费层级会返回 429。
+- **网络**：直连中国大陆通常不可用；`resolveSystemProxy()` 读取 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，否则 Windows 注册表 `ProxyEnable/ProxyServer`。Gemini 调用在 `ctx.geminiQueue` 中异步执行；`send` RPC 立即返回，回复稍后以 `author:"gemini"` 消息出现；`workgroup_ask_gemini` 工具会等待并把答复返回领队。
+- **上下文交接**：来源为 Codex 时交接给 DeepSeek + Gemini；来源为 DeepSeek 时交接给 Codex + Gemini。Gemini 交接把阅读版正文（裁剪）内联进提示（它不能读本机路径），要求只读、给出独立观察、风险、证据缺口和下一步建议；不会把 Gemini 结果自动送进 Codex 自动审查。
+- **撤回**：直接 `@gemini` 的用户消息在排队/执行检查 `isMessageRecalled`；撤回后不再写入 Gemini 回复。已产生的 Gemini 回复、领队记忆和 API 侧日志不回滚。
 
 ### 消息撤回
 
@@ -166,13 +190,13 @@ sequenceDiagram
 `state.json` 的主要结构：
 
 ```text
-version            状态版本（STATE_VERSION = 1）
+version            状态版本（STATE_VERSION = 2）
 revision           单调递增修订号，供 UI 对比
 room               id/name/workspace/workerSessionId/workerPreset/createdAt
 quota              limitedUntil/message/updatedAt/lastResetText/fallback
 settings           autoReview/autoResume/codexSandbox/codexExecutable
                    leadProvider/leadModel/leadReasoningEffort
-                   codexModel/codexReasoningEffort
+                   codexModel/codexReasoningEffort/geminiModel
                    quotaRetryFallbackMs/codexTimeoutMs/maxAutoReviewRounds
 messages           最近消息（最多 600 条）
 tasks              Codex 任务（最多 80 个；活动任务优先保留）
@@ -184,6 +208,8 @@ nextTaskNumber     下一个任务编号
 - 状态目录：`$DSH_HOME/codex-workgroup`（未设置时为 `~/.dsh/codex-workgroup`）；可用插件 `config.stateDir` 覆盖。
 - 写盘采用同目录临时文件 + rename；遇到文件被短暂锁定时回退到直接写入。
 - 撤回的消息保留 `recalled: true`、`recalledAt` 和最少元数据（`via` / `taskId`），正文与其余元数据会清空；`normalizeState` 会再次执行同样的清洗。
+- 用户消息的 `meta.attachments` 保存 `{id,name,kind,mime,size,relPath}`；`normalizeState` 校验并保留该形状；撤回时整段 `meta` 清空，因此附件引用会移除（磁盘文件保留）。
+- 上下文条目保存 `owner`（归属成员，默认 `source`）、`targets`（实际接收方数组）和兼容字段 `target`（`targets[0]`）。旧状态的 `target` 会迁移为 `targets: [target]`，不会追加以往未参与的成员。
 - 裁剪只影响状态中的消息/任务/上下文元数据，不删除工作区里的 `.workgroup/contexts/` 文件，也不删除 DSH/Codex 的原始会话。
 - `normalizeState` 为旧状态补全字段、修正类型和排序；升级状态结构时应递增 `STATE_VERSION` 并保持向后兼容。
 
@@ -214,6 +240,13 @@ nextTaskNumber     下一个任务编号
 
 验证环境中 DSH 的 `openai-codex` 目录包含 GPT-6 Astra 等模型，但它们的推理强度最高为 `max`；`persistent` 出现在 Codex CLI 的模型目录（`gpt-6.3-astra`）中。因此界面不做伪造映射：需要 GPT-6.3-Astra + `persistent` 时使用 Codex 分组；领队分组只展示 DSH 实际声明的强度。
 
+### Gemini
+
+- `GEMINI_MODELS` 为插件内置的 7 个模型（默认 `gemini-3.5-flash`，另含 `gemini-3.5-flash-lite`、`gemini-3.8-flash` 与 `gemini-4-neon/carbon/hydrogen/helium`）；`modelOptions` 返回 `gemini` 分组，`setModel target:"gemini"` 校验后保存 `settings.geminiModel`。
+- 不接入 DSH `llm` 路由：Gemini 由 `gemini.js` 直接调用 Google Generative Language API；DSH 的 `google` provider 未配置，也不要求配置。
+- 免费层级通常只允许 Flash 模型；`gemini-4-*` 需要付费 API Key 或 AI Pro 的 Gemini API credits。插件只负责转发请求并呈现错误（401/403/429 等）。
+- 运行中（`geminiActive > 0`）拒绝切模型；切换从下一条 Gemini 消息/交接生效。
+
 ## 历史对话导入
 
 ### 来源枚举
@@ -239,8 +272,12 @@ nextTaskNumber     下一个任务编号
 
 ### 交接
 
-- **Codex → DeepSeek**：`importContext` 写入导出文件，然后构造 `buildContextHandoffPrompt` 唤醒领队；提示词要求只读、核实、汇报目标/进展/风险/下一步，不得执行待办。`handoff: false` 时只写文件，不唤醒。
-- **DeepSeek → Codex**：创建 `kind: handoff`、`source: handoff`、`sandboxMode: read-only` 的 Codex 任务；任务说明来自 `buildCodexHandoffBody`；跳过自动审查；完成后直接显示摘要。
+- `importContext` 写入导出文件后，按 `targets` 逐成员激活；默认（`handoff: true` 且 Gemini 已配置）激活**除 `source` 之外的所有成员**：
+  - **Codex → DeepSeek + Gemini**：DeepSeek 通过 `buildContextHandoffPrompt` 被唤醒（只读准备）；Gemini 通过 `buildGeminiContextHandoffPrompt` 读取内联阅读版并给出独立观察；不创建 Codex 任务。
+  - **DeepSeek → Codex + Gemini**：创建 `kind: handoff`、`source: handoff`、`sandboxMode: read-only` 的 Codex 任务（`buildCodexHandoffBody`，跳过自动审查）；同时 Gemini 独立阅读；不唤醒 DeepSeek。
+  - 旧/未配置 Gemini 时只激活原来的单个 AI，保持兼容。
+- `args.targets` 可显式指定接收方子集；`handoff: false` 时只写文件，不激活任何 AI。
+- Gemini 的交接输出直接写入房间，不进入 Codex 自动审查循环；DeepSeek 的交接提示会说明 Gemini 正在并行阅读。
 - 后续普通任务/审查提示词会附带 `contextBriefingLines` 中最近的上下文路径，供 AI 自行决定是否读取。
 
 安全说明：
@@ -265,16 +302,25 @@ nextTaskNumber     下一个任务编号
 | method | args | 说明 |
 | --- | --- | --- |
 | `state` | `{}` | 返回 `publicState()`：房间、设置、成员、额度、消息、任务、上下文、模型与运行时标记 |
-| `send` | `{ text }` | 发送用户消息；触发领队唤醒或 `@codex` 直接派单 |
+| `send` | `{ text, attachments?: string[] }` | 发送用户消息（`attachments` 为上传返回的附件 ID）；按规则路由到领队、Codex 或 Gemini；文本可为空但必须带附件 |
 | `recallMessage` | `{ messageId }` | 撤回自己发送的消息；清除正文并保留标记；按规则取消排队任务/唤醒 |
+| `setGeminiKey` | `{ apiKey }` | 通过 DSH `ctx.credentials.set` 保存 `GEMINI_API_KEY`；Key 不返回、不写状态 |
+| `clearGeminiKey` | `{}` | 清除 DSH 凭据中的 `GEMINI_API_KEY` |
 | `setWorkspace` | `{ workspace }` | 切换工作目录（无活动任务时） |
 | `setSettings` | `{ autoReview?, autoResume?, codexSandbox? }` | 修改协作设置 |
 | `cancelTask` | `{ taskId }` | 取消运行中任务或正在等待的任务 |
 | `retryTask` | `{ taskId }` | 重试失败/取消的任务 |
 | `contextSources` | `{ source: "codex" \| "deepseek" }` | 列出可导入对话 |
 | `importContext` | `{ source, id, handoff? }` | 导出上下文；按需触发只读交接 |
-| `modelOptions` | `{}` | 返回领队/Codex 可选模型、强度与当前选择 |
-| `setModel` | `{ target: "lead" \| "codex", provider?, model, reasoningEffort? }` | 校验并切换模型/强度；`lead` 需要 `provider` |
+| `modelOptions` | `{}` | 返回领队/Codex/Gemini 可选模型、强度与当前选择 |
+| `setModel` | `{ target: "lead" \| "codex" \| "gemini", provider?, model, reasoningEffort? }` | 校验并切换模型/强度；`lead` 需要 `provider` |
+
+### 上传与附件资源路由
+
+除 JSON RPC 外，`index.js` 还注册两个同源 HTTP 路由（同样经 DSH Connection 认证）：
+
+- `POST /api/workgroup/upload?name=<encoded>`：`requestBody: 'streaming'`；原样接收文件字节，`engine.registerUpload()` 调用 `saveUpload()` 校验/分类并写入 `<workspace>/.workgroup/uploads/<id>-<safeName>`；返回 `{ id, name, kind, mime, size, relPath }` 的公开子集，并暂存在 `engine.pendingUploads` 供下一次 `send` 消费。单文件上限 200 MiB，最多 8 个/消息。
+- `GET /api/workgroup/asset?id=<attachmentId>`：只解析当前消息 `meta.attachments` 中出现过的 ID；校验路径必须位于 `.workgroup/uploads/` 且是普通文件；支持 Range（视频拖动进度），按 `kind` 给出安全的 `Content-Type`、`nosniff` 与 inline/attachment `Content-Disposition`。已撤回/被裁剪的消息无法再解析附件。
 
 UI 每 1.2 秒轮询 `state`，使用 `revision`/时间信息更新界面。模型目录在模型卡片挂载时读取一次，可点「刷新模型列表」重新读取。
 
@@ -283,6 +329,7 @@ UI 每 1.2 秒轮询 `state`，使用 `revision`/时间信息更新界面。模�
 | 工具 | 注册位置 | 说明 |
 | --- | --- | --- |
 | `workgroup_dispatch_codex` | 领队 Agent 的 setup | 领队专用；创建 Codex 任务并受自动审查轮次限制 |
+| `workgroup_ask_gemini` | 领队 Agent 的 setup | 领队专用；按问题/附件 ID 调用 Gemini，回复进群并作为工具结果返回；可默认最近用户附件 |
 | `workgroup_send` | 受信任根会话 | 发送消息到工作组 |
 | `workgroup_inspect` | 受信任根会话 | 只读摘要 |
 | `workgroup_control` | 受信任根会话 | 设置、任务、上下文导入、模型切换等维护操作 |
@@ -293,7 +340,7 @@ UI 每 1.2 秒轮询 `state`，使用 `revision`/时间信息更新界面。模�
 - `origin !== "subagent"`；
 - `delegationDepth` 不大于 0（注意：某些 Desktop 重启后根会话的 depth 可能为 0，因此不能简单要求 `delegationDepth === 0` 的严格相等）；
 - preset 不以 `qq` 开头；
-- 领队只拿到 `workgroup_dispatch_codex`，不会拿到维护工具。
+- 领队只拿到 `workgroup_dispatch_codex`、`workgroup_ask_gemini`，不会拿到维护工具。
 
 `workgroup_control` 的 action 与参数见 [README](../README.md#给-ai-的工具)。`set_model` 走与界面相同的 `engine.setModel` 校验和持久化路径。
 
@@ -306,17 +353,19 @@ read, write, edit, apply_patch, glob, grep, pwsh,
 read_image, web_search, web_fetch, skill, load_workspace_dependencies
 ```
 
-再加上 `workgroup_dispatch_codex`。领队不能使用 QQ 消息、Agent Teams、Workflow、Subagent、计划任务、插件管理等工具。该限制通过 `agentCtx.tools.restrict({ allow })` 生效，并在 worker 启动后再次核对实际工具名；若不符合预期会停止该 worker，而不是带着过宽权限继续运行。
+再加上 `workgroup_dispatch_codex`、`workgroup_ask_gemini`。领队不能使用 QQ 消息、Agent Teams、Workflow、Subagent、计划任务、插件管理等工具。该限制通过 `agentCtx.tools.restrict({ allow })` 生效，并在 worker 启动后再次核对实际工具名；若不符合预期会停止该 worker，而不是带着过宽权限继续运行。
 
 ## 安全边界
 
 - **Codex**：以 `--ask-for-approval never` 运行；`--sandbox` 控制可写范围。默认 `workspace-write`，`read-only` 和 `danger-full-access` 可由用户切换。插件不额外实现系统调用过滤。
 - **DeepSeek 领队**：使用 DSH 当前权限预设；白名单是能力限制，不是沙箱。`handoff` 轮次只读靠提示词保证。
+- **Gemini**：没有工作区/命令工具；但会把消息正文、附件媒体/文本、导入阅读版正文和上下文简报发送给 Google Gemini API。API Key 存于 DSH 凭据（`GEMINI_API_KEY`），不写状态/客户端；curl 的 Key/代理只在 private 临时 config 文件，不出现在 argv、日志或错误文本中。大媒体以 base64 内联，受 18MiB/20MiB 限制。
 - **RPC**：没有自建鉴权/多租户；依赖 DSH Connection 的本地认证；不要把 DSH Web 暴露给不可信来源。
 - **桥接工具**：任何符合条件的根会话都能发送任务、查看房间、修改设置；`workgroup_control` 是特权入口，QQ 会话和子代理被排除，但普通 DSH 根会话仍在信任范围内。
 - **上下文文件**：工作区里的 `.workgroup/contexts/` 是普通文件，权限由操作系统/用户控制；不要提交到公开仓库。
+- **上传附件**：工作区 `.workgroup/uploads/` 可供领队/Codex 通过文件工具读取；由 `uploads.js` 限制路径在目录内、文件名清洗、单文件 200MiB；资源路由只解析当前消息引用过的 ID，并拒绝符号链接/非普通文件。附件和 `.workgroup/` 已被 `.gitignore` 忽略；撤回只移除引用，不删除磁盘文件。
 - **状态和日志**：包含消息、任务、路径、模型选择及可能的结果文本；在共享机器上应保护 `~/.dsh/codex-workgroup`。
-- **外部服务**：请求和内容会发给 DeepSeek 和/或 Codex 服务；插件不实现脱敏或内容审查。
+- **外部服务**：请求和内容会发给 DeepSeek、Codex 和/或 Google Gemini 服务（取决于路由）；插件不实现脱敏或内容审查。
 
 ## 扩展点
 
